@@ -1460,8 +1460,16 @@ public class MainActivity extends AppCompatActivity {
     private View buildContacts() {
         LinearLayout col = column();
         LinearLayout head = header("Contacts", false);
-        head.addView(iconBtn(R.drawable.ic_plus, v -> addContactDialog(null)));
+        ImageView add = iconBtn(R.drawable.ic_plus, v -> addContactDialog(null));
+        add.setContentDescription("Add contact");
+        head.addView(add);
         col.addView(head);
+        TextView shareMine = textButton("Share my contact");
+        shareMine.setOnClickListener(v -> {
+            if (myId != null) shareContact(myId);
+            else toast("Connect to your node first.");
+        });
+        col.addView(shareMine);
         RecyclerView rv = new RecyclerView(this);
         rv.setLayoutManager(new LinearLayoutManager(this));
         final List<String[]> cs = db.contacts();
@@ -1487,39 +1495,97 @@ public class MainActivity extends AppCompatActivity {
                 TextView kv = new TextView(MainActivity.this); kv.setText(address); kv.setTextColor(Design.DIM); kv.setTextSize(12f); kv.setTypeface(Typeface.MONOSPACE);
                 kv.setOnClickListener(v -> { copy(address, "Mail address"); toast("Address copied."); });
                 mid.addView(nm); mid.addView(kv); row.addView(mid);
-                row.setOnClickListener(v -> push(buildCompose(key, null)));
-                row.setOnLongClickListener(v -> {
-                    AlertDialog.Builder actions = new AlertDialog.Builder(MainActivity.this).setTitle(name)
-                            .setPositiveButton("Delete contact", (d, w) -> {
-                                if (!key.equals(myId)) AddressRenewal.disable(MainActivity.this, key);
-                                io.execute(() -> { db.deleteContact(id); db.setMeta("card:" + key, "");
-                                    ui.post(() -> { contactNames = null; refreshFolderIfVisible(); }); });
-                            }).setNegativeButton("Cancel", null);
-                    MailAddress.Card card = MailAddress.link(db.getMeta("card:" + key, ""));
-                    if (MailAddress.isKey(key) && !key.equalsIgnoreCase(myId))
-                        actions.setNeutralButton(AddressRenewal.enabled(MainActivity.this,key) ? "Stop relaying" : "Relay address",
-                                (d,w) -> {
-                                    if (AddressRenewal.enabled(MainActivity.this,key)) {
-                                        AddressRenewal.disable(MainActivity.this, key); toast("Relay stopped."); return;
-                                    }
-                                    if (card != null) { changePublication(card); return; }
-                                    MailBeacon.find(node, MailAddress.phrase(key), MailBeacon.DISCOVERY, (found, error) -> {
-                                        if (found == null || !key.equalsIgnoreCase(found.key)) {
-                                            toast(error == null ? "Ask this contact to publish their address first." : error);
-                                            return;
-                                        }
-                                        db.setMeta("card:" + key, found.link());
-                                        changePublication(found);
-                                    });
-                                });
-                    actions.show();
-                    return true;
-                });
+                String canonical = MailAddress.canonicalKey(key);
+                row.setOnClickListener(v -> push(buildCompose(canonical == null ? key : canonical, null)));
+                ImageView more = iconBtn(R.drawable.ic_dots, v -> contactMenu(v, id, name, canonical));
+                more.setContentDescription("Contact options for " + name);
+                more.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+                row.addView(more);
+                row.setOnLongClickListener(v -> more.performClick());
             }
             @Override public int getItemCount() { return cs.size(); }
         });
         col.addView(rv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return col;
+    }
+
+    private void contactMenu(View anchor, long id, String name, String key) {
+        androidx.appcompat.widget.PopupMenu menu = new androidx.appcompat.widget.PopupMenu(this, anchor);
+        menu.getMenu().add("Edit name").setOnMenuItemClickListener(item -> {
+            editContactName(id, name);
+            return true;
+        });
+        if (key != null) {
+            menu.getMenu().add("Share contact").setOnMenuItemClickListener(item -> {
+                shareContact(key);
+                return true;
+            });
+            if (!key.equalsIgnoreCase(myId)) {
+                menu.getMenu().add(AddressRenewal.enabled(this, key) ? "Stop relaying" : "Relay address")
+                        .setOnMenuItemClickListener(item -> { toggleContactRelay(key); return true; });
+            }
+        }
+        menu.getMenu().add("Delete contact").setOnMenuItemClickListener(item -> {
+            new AlertDialog.Builder(this).setTitle("Delete contact " + name + "?")
+                    .setMessage("Your conversation history will stay on this device.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Delete", (d, w) -> {
+                        if (!db.deleteContact(id)) { contactsChanged(); return; }
+                        if (key != null && !key.equalsIgnoreCase(myId)) {
+                            AddressRenewal.disable(this, key);
+                            db.setMeta("card:" + key, "");
+                        }
+                        contactsChanged();
+                    }).show();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void contactsChanged() {
+        contactNames = null;
+        refreshFolderIfVisible();
+    }
+
+    private void editContactName(long id, String current) {
+        LinearLayout box = pad(column());
+        EditText name = input("Name");
+        name.setSingleLine(true);
+        name.setText(current);
+        name.selectAll();
+        box.addView(name);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Edit name").setView(box)
+                .setPositiveButton("Save", null).setNegativeButton("Cancel", null).create();
+        dialog.setOnShowListener(d -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String updated = name.getText().toString().trim();
+            if (updated.isEmpty()) { name.setError("Enter a name"); return; }
+            if (!db.renameContact(id, updated)) { name.setError("Contact no longer exists"); return; }
+            dialog.dismiss();
+            contactsChanged();
+        }));
+        dialog.show();
+    }
+
+    private void toggleContactRelay(String key) {
+        MailAddress.Card card = MailAddress.link(db.getMeta("card:" + key, ""));
+        if (AddressRenewal.enabled(MainActivity.this,key)) {
+            AddressRenewal.disable(MainActivity.this, key); toast("Relay stopped."); return;
+        }
+        if (card != null) { changePublication(card); return; }
+        MailBeacon.find(node, MailAddress.phrase(key), MailBeacon.DISCOVERY, (found, error) -> {
+            if (found == null || !key.equalsIgnoreCase(found.key)) {
+                toast(error == null ? "Ask this contact to publish their address first." : error);
+                return;
+            }
+            db.setMeta("card:" + key, found.link());
+            changePublication(found);
+        });
+    }
+
+    private void shareContact(String key) {
+        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, MailAddress.phrase(key) + "\n" + MailAddress.directLink(key));
+        startActivity(Intent.createChooser(send, "Share Mail contact"));
     }
 
     // ---- YOUR KEY / IDENTITY ----
@@ -2287,7 +2353,7 @@ public class MainActivity extends AppCompatActivity {
             String n = name.getText().toString().trim();
             if (n.isEmpty()) { name.setError("Enter a name"); return; }
             resolveRecipient(key, k -> {
-                db.addContact(n, k);
+                if (!db.addContact(n, k)) { name.setError("Could not save contact"); return; }
                 contactNames = null;
                 dialog.dismiss();
                 refreshFolderIfVisible();
@@ -2368,11 +2434,7 @@ public class MainActivity extends AppCompatActivity {
         copyWords.setOnClickListener(v -> { copy(phrase, "Mail address"); toast("Address copied."); });
         form.addView(copyWords);
         TextView share = textButton("Share contact link");
-        share.setOnClickListener(v -> {
-            Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
-                    .putExtra(Intent.EXTRA_TEXT, phrase + "\n" + MailAddress.directLink(myId));
-            startActivity(Intent.createChooser(send, "Share Mail contact"));
-        });
+        share.setOnClickListener(v -> shareContact(myId));
         form.addView(share);
     }
 
@@ -2576,14 +2638,19 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- formatting ----
 
+    private static String contactKey(String key) {
+        String canonical = MailAddress.canonicalKey(key);
+        return canonical == null ? key : canonical;
+    }
+
     private String nameFor(String key) {
         if (key == null) return "(unknown)";
         if (contactNames == null) {
             java.util.HashMap<String, String> m = new java.util.HashMap<>();
-            for (String[] c : db.contacts()) m.put(c[2], c[1]);
+            for (String[] c : db.contacts()) m.put(contactKey(c[2]), c[1]);
             contactNames = m;
         }
-        String n = contactNames.get(key);
+        String n = contactNames.get(contactKey(key));
         return n != null && !n.trim().isEmpty() && !n.equalsIgnoreCase(key) ? n : MailAddress.display(key);
     }
 
