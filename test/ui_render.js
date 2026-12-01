@@ -263,6 +263,7 @@ test("backup interop with the desktop's own mailbackup.js, both ways; the restor
   // 1. MiniDapp -> desktop
   const said = await pg.w.MMShell.api.mailExportBackup("correct horse battery");
   assert.match(said, /^minimamail-backup\.json/);
+  assert.ok(await until(() => pg.$("#cfCancel") && /Backup ready/.test(pg.$("#confirmOv").textContent))); pg.$("#cfCancel").click();
   const root = JSON.parse(deskBackup.decrypt("correct horse battery", captured).toString("utf8"));
   const meDesk = await mc.deriveIdentity(V.seeds.me);
   assert.equal("0x" + root.identity.boxPk + root.identity.signPk, V.me.publicId);
@@ -281,7 +282,10 @@ test("backup interop with the desktop's own mailbackup.js, both ways; the restor
   await assert.rejects(pg.w.MMShell.api.mailImportBackup("wrong passphrase", container), /Wrong passphrase/);
   const bad = JSON.parse(JSON.stringify(deskRoot)); bad.identity.signPk = hexk(meDesk.signPk);
   await assert.rejects(pg.w.MMShell.api.mailImportBackup("another passphrase", deskBackup.encrypt("another passphrase", Buffer.from(JSON.stringify(bad)))), /inconsistent/);
-  const id = await pg.w.MMShell.api.mailImportBackup("another passphrase", container);
+  const importing = pg.w.MMShell.api.mailImportBackup("another passphrase", container);
+  assert.ok(await until(() => pg.$("#cfOk"))); pg.$("#cfOk").click();                     // two confirmations: mail exists here
+  assert.ok(await until(() => pg.$("#cfOk") && /cannot be undone/.test(pg.$("#confirmOv").textContent))); pg.$("#cfOk").click();
+  const id = await importing;
   assert.equal(id.publicId, other.publicId); assert.equal(id.name, "Restored");
   assert.ok(pg.sent.some((m) => m.mm === "reboot"), "service.js is told to take the restored identity up");
   const th = await pg.w.MMShell.api.mailThreads();
@@ -358,5 +362,58 @@ test("P1 in the page: Send funds warns about an unresolved payment to that peer,
   assert.ok(pg.$("#sheetOv").textContent.includes("0x" + "cf".repeat(32)) && pg.$("#sheetOv").textContent.includes("5 Minima"), "the whole address, amount and token");
   pg.$$("#sheetOv button[data-i]")[1].click();                    // "I have checked: it was NOT paid"
   assert.ok(await until(() => pg.$("#mmAmt")), "then the payment form opens");
+  pg.dom.window.close();
+});
+
+test("restore UX: two confirmations before current mail is deleted; the way back to the seed identity; export never claims a download", async (t) => {
+  const os = require("node:os"), fs = require("node:fs");
+  const DONOR = process.env.DESKTOP_DONOR || path.join(os.homedir(), "Projects/minima/_worktrees/pd-atomix-0.20.06");
+  if (!fs.existsSync(path.join(DONOR, "node_modules/libsodium-wrappers"))) return t.skip("donor not on disk");
+  require(path.join(DONOR, "renderer/i18n.js"));
+  const deskBackup = require(path.join(DONOR, "main/mailbackup.js")), mc = require(path.join(DONOR, "main/mailcrypto.js"));
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  svc.store.addContact(V.peer.publicId, "Peer");
+  svc.store.metaSet("pa:" + V.peer.publicId, "0x" + "cf".repeat(32)); svc.store.metaSet("recipient-ok:" + V.peer.publicId, true);
+  const pg = page(node, db);
+  let copied = null;
+  Object.defineProperty(pg.w.navigator, "clipboard", { value: { writeText: (s) => { copied = s; return Promise.resolve(); } } });
+  pg.w.Blob = function () {}; pg.w.URL.createObjectURL = () => "blob:x"; pg.w.URL.revokeObjectURL = () => {};
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  // export: the label never claims a download; the copy path is offered
+  const said = await pg.w.MMShell.api.mailExportBackup("correct horse battery");
+  assert.match(said, /if no file appeared, use Copy/);
+  assert.ok(await until(() => pg.$("#cfOk") && /If no file appeared/.test(pg.$("#confirmOv").textContent)));
+  pg.$("#cfOk").click();
+  assert.ok(await until(() => copied && JSON.parse(copied).v === 1), "the backup text is on the clipboard");
+  // restore a different identity: two confirmations; cancelling the second changes nothing
+  const other = await mc.deriveIdentity("0x" + "33".repeat(32)), hexk = (u8) => Buffer.from(u8).toString("hex");
+  const container = deskBackup.encrypt("another passphrase", Buffer.from(JSON.stringify({ identity: { boxPk: hexk(other.boxPk), boxSk: hexk(other.boxSk), signPk: hexk(other.signPk), signSk: hexk(other.signSk) }, name: "R", contacts: [], messages: [] })));
+  const first = pg.w.MMShell.api.mailImportBackup("another passphrase", container).then(() => "restored", (e) => "refused: " + e.message);
+  assert.ok(await until(() => pg.$("#cfOk") && /DELETES the mail/.test(pg.$("#confirmOv").textContent))); pg.$("#cfOk").click();
+  assert.ok(await until(() => pg.$("#cfCancel") && /cannot be undone/.test(pg.$("#confirmOv").textContent))); pg.$("#cfCancel").click();
+  assert.match(await first, /^refused/);
+  assert.equal((await pg.w.MMShell.api.mailInit()).publicId, V.me.publicId, "nothing changed");
+  const second = pg.w.MMShell.api.mailImportBackup("another passphrase", container);
+  assert.ok(await until(() => pg.$("#cfOk"))); pg.$("#cfOk").click();
+  assert.ok(await until(() => pg.$("#cfOk") && /cannot be undone/.test(pg.$("#confirmOv").textContent))); pg.$("#cfOk").click();
+  assert.equal((await second).publicId, other.publicId);
+  const gone = (k) => db.sql("SELECT `k` FROM `mm_meta`").rows.every((r) => r.K !== k);
+  assert.ok(await until(() => gone("pa:" + V.peer.publicId) && gone("recipient-ok:" + V.peer.publicId)), "the previous identity's learned pay addresses are cleared");
+  await done(svc.store.refresh);
+  assert.equal(svc.store.metaGet("recipient-ok:" + V.peer.publicId), undefined, "and its whole-key confirmations");
+  // the way back: offered in the Restore prompt while a restored identity is active
+  pg.w.MailPanel._open("key");
+  assert.ok(await until(() => pg.$("#mmRestore")));
+  pg.$("#mmRestore").click();
+  assert.ok(await until(() => pg.$("#promptSeed")), "the way back is offered");
+  pg.$("#promptSeed").click();
+  assert.ok(await until(() => pg.$("#cfOk"))); pg.$("#cfOk").click();
+  assert.ok(await until(() => pg.$("#cfOk") && /cannot be undone/.test(pg.$("#confirmOv").textContent))); pg.$("#cfOk").click();
+  assert.ok(await until(() => pg.$(".mm-self") && pg.$(".mm-self").textContent.includes(V.me.phrase)), "back to the seed identity");
+  assert.ok(await until(() => gone("mm-keystore")), "the keystore is removed");
   pg.dom.window.close();
 });
