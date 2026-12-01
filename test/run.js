@@ -820,6 +820,35 @@ test("S10: a locked wallet or revoked WRITE trust drops the keys: no decrypting,
   assert.equal(svc.store.all().length, 1, "after trust returns the message is received");
 });
 
+test("malformed coins (fuzz): nothing throws, nothing is stored, and the next real message still arrives", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  const rnd = (n) => require("node:crypto").randomBytes(n).toString("hex");
+  const states = [null, [], [{ port: 99 }], [{ port: 99, data: "" }], [{ port: 99, data: "0x" }], [{ port: 99, data: "0xZZ" }], [{ port: 99, data: "0x123" }],
+    [{ port: 99, data: "not hex" }], [{ port: 99, data: 42 }], { 99: "0x" + rnd(10) }, [{ port: "99", data: "0x" + rnd(47) }], [{ port: 99, data: "0x" + rnd(48) }],
+    [{ port: 99, data: "0x" + rnd(200) }], [{ port: 99, data: "0x" + rnd(2000) }]];
+  for (let i = 0; i < 40; i++) states.push([{ port: 99, data: "0x" + rnd(50 + (i * 37) % 3000) }]);
+  states.forEach((st, i) => chain.mail.push({ coinid: "0x" + i, address: "0x434841494E4D41494C", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip), state: st }));
+  chain.mail.push({ address: "0x434841494E4D41494C", created: String(chain.tip) });
+  chain.tip++;
+  await done(svc.engine.tick); await done(svc.engine.tick); await done(svc.engine.tick);
+  assert.equal(svc.store.all().length, 0);
+  coin(chain, blobOf("text").blob); chain.tip++;
+  await done(svc.engine.tick);
+  assert.equal(svc.store.all().length, 1);
+});
+test("I2 / I3: sendBlob takes only a sealed blob; the pin names only an address of the node's own forms", async () => {
+  const { page, me } = pair();
+  await boot(page);
+  await assert.rejects(p(page.engine.sendBlob, "ZZ"), (e) => e.code === "MM-E-BLOB");
+  await assert.rejects(p(page.engine.sendBlob, "abc"), (e) => e.code === "MM-E-BLOB");
+  const bad = "0xa1 address:0x" + "be".repeat(32);
+  me.walletCoins = [{ address: bad, amount: "5", tokenid: "0x00" }, { address: "0x" + "a2".repeat(32), amount: "1", tokenid: "0x00" }];
+  me.signable.push(bad);
+  await p(page.engine.sendMessage, V.peer.publicId, { message: "x" });
+  assert.match(me.log.filter((c) => c.startsWith("send ")).pop(), / fromaddress:0x(a2){32}$/);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");

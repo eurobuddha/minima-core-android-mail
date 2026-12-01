@@ -30,8 +30,12 @@ function page(node, db) {
     sql: (q, cb) => later(cb, db.sql(q)),
     log: () => {}, notify: () => {},
     comms: { solo: (s) => sent.push(JSON.parse(s)) },
-    init: (cb) => { main = cb; }
+    init: (cb) => { main = cb; w.MDS.logging = true; },   // as if opened with ?MDS_LOGGING
+    loggingAt: []
   };
+  const cmd0 = w.MDS.cmd, sql0 = w.MDS.sql;
+  w.MDS.cmd = (c, cb) => { w.MDS.loggingAt.push(c.split(" ")[0] + ":" + w.MDS.logging); cmd0(c, cb); };
+  w.MDS.sql = (q, cb) => { w.MDS.loggingAt.push("sql:" + w.MDS.logging); sql0(q, cb); };
   const scripts = [...read("index.html").matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]).filter((s) => s !== "mds.js");
   for (const s of scripts) w.eval(read(s) + "\n//# sourceURL=" + s);
   return { dom, w, doc: w.document, sent, fire: (ev) => main(ev), $: (sel) => w.document.querySelector(sel), $$: (sel) => [...w.document.querySelectorAll(sel)] };
@@ -162,5 +166,49 @@ test("W4 in the page: Add contact by beacon words shows the whole key and saves 
   const again = pg.w.MMShell.api.mailAddContact(V.peer.phrase, "Peer").then(() => "saved");
   assert.ok(await until(() => pg.$("#cfOk"))); pg.$("#cfOk").click();
   assert.equal(await again, "saved");
+  pg.dom.window.close();
+});
+
+test("I10: with ?MDS_LOGGING, logging is already off at the first SQL statement and at the vault read", async () => {
+  const node = FakeNode.node({ chain: FakeNode.chain(), seed: V.seeds.me }), pg = page(node, MiniSQL.create());
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  const at = pg.w.MDS.loggingAt;
+  assert.ok(at.some((x) => x.startsWith("vault:")) && at.some((x) => x.startsWith("sql:")));
+  assert.deepEqual(at.filter((x) => /:true$/.test(x)), [], "no request went out with logging on");
+  pg.dom.window.close();
+});
+test("hostile field values (markup in name, subject, message, image; a future date) are shown as text, never as markup", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  const peerId = svc.AX.identity.fromSeed(V.seeds.peer, "minima-comms");
+  const evil = { name: '<img src=x onerror="window.PWNED=1">', subject: '</span><script>window.PWNED=2</script>',
+    message: '"><svg onload="window.PWNED=3"></svg><iframe src="data:text/html,x"></iframe>', image: '"><img src=x onerror="window.PWNED=4">' };
+  for (const [i, type] of [[1, "text"], [2, "image"]]) {
+    const wire = JSON.stringify({ from: V.peer.publicId, fromname: evil.name, to: V.me.publicId, subject: evil.subject, message: evil.message,
+      randomid: String(i).repeat(64), date: 9e14, type, payaddr: "", image: type === "image" ? evil.image : undefined });
+    chain.mail.push({ coinid: "0x" + i, address: "0x434841494E4D41494C", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip),
+      state: [{ port: 99, data: "0x" + svc.AX.identity.seal(peerId, V.me.publicId, svc.AX.hex.utf8(wire)) }] });
+  }
+  chain.tip++;
+  assert.equal(await done(svc.engine.tick), 2);
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mm-row")));
+  const scan = () => {
+    assert.equal(pg.w.PWNED, undefined);
+    assert.equal(pg.$$("script, iframe, img[onerror], [onload]").length, 0, "no element made from a sender's text");
+    assert.equal(pg.$$("svg:not(.mm-ic)").length, 0);
+  };
+  scan();
+  assert.ok(pg.doc.body.textContent.includes(evil.name), "the name is shown literally");
+  pg.$(".mm-row").click();
+  assert.ok(await until(() => pg.$$(".mm-bub").length >= 2));
+  scan();
+  assert.ok(pg.doc.body.textContent.includes(evil.message), "the message is shown literally");
+  const img = pg.$("img.mm-img");
+  assert.ok(img && img.getAttribute("src").startsWith("data:image/jpeg;base64,") && !img.getAttribute("onerror"), "the image stays a data URL");
   pg.dom.window.close();
 });

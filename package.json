@@ -3,6 +3,6 @@
   "private": true,
   "description": "Minima Mail MiniDapp: on-chain encrypted mail, interoperable with the Minima Mail phone and desktop apps",
   "scripts": {
-    "test": "node scripts/parity.cjs && node --test --test-timeout=60000 test/run.js test/ui_render.js && bash test/rhino.sh"
+    "test": "node scripts/parity.cjs && node --test --test-timeout=60000 test/run.js test/ui_render.js && bash test/rhino.sh && bash test/h2.sh"
   }
 }

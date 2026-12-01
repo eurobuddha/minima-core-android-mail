@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <!-- scripts only from this MiniDapp (mds.js is served by the node itself); no plugins, no frames, no form posts -->
-  <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'" />
+  <!-- I1: nothing by default; scripts, styles, fonts and requests only to this MiniDapp's own origin (mds.js is served by the
+       node itself and talks to the same origin); pictures from the MiniDapp or data: (photos, QR codes). 'unsafe-inline' for
+       STYLES only: the vendored panel sets inline style attributes (avatar colours). No plugins, frames or form posts. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'" />
   <title>Minima Mail</title>
   <link rel="icon" href="icon.svg" />
   <link rel="stylesheet" href="vendor/desktop/mail.css" />
