@@ -326,3 +326,17 @@ test("re-audit: a page left open after the wallet is locked drops its keys at th
   await assert.rejects(pg.w.MMShell.api.mailExportBackup("correct horse battery"), (e) => /Unlock/.test(e.message));
   pg.dom.window.close();
 });
+
+test("P3 in the page: Send funds says where a link-sourced address came from", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  await p(svc.engine.addContact, V.peer.publicId + "|0x" + "cf".repeat(32), "Peer");
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  pg.w.MailPanel._open("funds", V.peer.publicId, "");
+  assert.ok(await until(() => pg.$("#mmPayHint") && /contact link you pasted/.test(pg.$("#mmPayHint").textContent)), pg.$("#mmPayHint") && pg.$("#mmPayHint").textContent);
+  pg.dom.window.close();
+});

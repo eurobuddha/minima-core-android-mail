@@ -701,9 +701,9 @@ test("eviction: unsolicited threads go before threads the owner wrote in, oldest
 test("pay addresses learned from mail are bounded; contacts' and correspondents' are kept", async () => {
   const { svc } = pair();
   await boot(svc);
-  for (let i = 0; i < 250; i++) { svc.store.metaSet("pa:0x" + String(i).padStart(128, "0"), "Mx" + "A".repeat(50)); svc.store.metaSet("pab:0x" + String(i).padStart(128, "0"), i); }
+  for (let i = 0; i < 250; i++) { svc.store.metaSet("pa:0x" + String(i).padStart(128, "0"), "Mx" + "A".repeat(50)); svc.store.metaSet("pad:0x" + String(i).padStart(128, "0"), i); }
   svc.store.addContact("0x" + "0".repeat(128), "kept");
-  svc.store.metaSet("pa:0x" + "0".repeat(128), "Mx" + "B".repeat(50)); svc.store.metaSet("pab:0x" + "0".repeat(128), -1);
+  svc.store.metaSet("pa:0x" + "0".repeat(128), "Mx" + "B".repeat(50)); svc.store.metaSet("pad:0x" + "0".repeat(128), -1);
   await done(svc.engine.tick);
   const pas = svc.store.metaKeys("pa:");
   assert.equal(pas.length, 201, "200 newest + the contact");
@@ -1009,6 +1009,35 @@ test("N1: a page killed while merely HOLDING the lease (no signing mark) does no
   svc.store.exec("UPDATE `mm_lease` SET `ts`=1, `signing`=1 WHERE `id`=1", () => {});
   await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "y" }), (e) => e.code === "busy");
   assert.equal(chain.mail.length, 1);
+});
+
+test("P3: a stranger replaying a peer's OLD message after a service restart cannot roll its pay address back", async () => {
+  const chain = FakeNode.chain();
+  const A = "0x" + "a1".repeat(32), B = "0x" + "b2".repeat(32);
+  const peerOld = host({ node: FakeNode.node({ chain, seed: SEED_PEER, payaddr: A }), db: MiniSQL.create(), page: true });
+  const peerNew = host({ node: FakeNode.node({ chain, seed: SEED_PEER, payaddr: B }), db: MiniSQL.create(), page: true });
+  const meNode = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const svc1 = host({ node: meNode, db });
+  await boot(peerOld); await boot(peerNew); await boot(svc1);
+  await p(peerOld.engine.sendMessage, V.me.publicId, { message: "old" });
+  chain.tip += 2; await done(svc1.engine.tick);
+  await new Promise((r) => setTimeout(r, 5));
+  await p(peerNew.engine.sendMessage, V.me.publicId, { message: "new: I moved wallets" });
+  chain.tip += 2; await done(svc1.engine.tick);
+  assert.equal(svc1.store.metaGet("pa:" + V.peer.publicId), B);
+  const svc2 = host({ node: meNode, db });                 // the node restarted
+  await boot(svc2);
+  chain.tip += 50;
+  chain.mail.push(Object.assign({}, chain.mail[0], { coinid: "0x" + "ee".repeat(32), created: String(chain.tip) }));
+  chain.tip++; await done(svc2.engine.tick);
+  assert.equal(svc2.store.metaGet("pa:" + V.peer.publicId), B, "not rolled back to the old address");
+  assert.equal(svc2.engine.payaddrSource(V.peer.publicId), "mail");
+});
+test("P3: a pay address from a pasted link or a backup is labelled by its source, never 'from their messages'", async () => {
+  const { page } = pair();
+  await boot(page);
+  await p(page.engine.addContact, V.peer.publicId + "|Mx" + "C".repeat(50), "Peer");
+  assert.equal(page.engine.payaddrSource(V.peer.publicId), "link");
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
