@@ -7,7 +7,8 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs"), path = require("node:path");
 const { ROOT, read, MiniSQL, FakeNode, host, releaseAll, p, done, said, vectors: V } = require("./harness");
-test.afterEach(() => releaseAll());   // a failed test never leaves a lease heartbeat running (it hung the run)
+// a failed test never leaves a lease heartbeat running (it hung a run); a test that ends holding one undeclared FAILS (I3)
+test.afterEach(() => { const n = releaseAll(); if (n) throw new Error(n + " host(s) ended the test still holding the send lease (set host.leaseMayStay if intended)"); });
 /** The page is gone (pagehide) while its send is outstanding: its mark stays until the observation path clears it (C1, W4b). */
 async function pageGone(h) {
   h.engine.releaseLease();
@@ -1588,6 +1589,35 @@ test("I2: the check-off is refused when the lease row cannot be read", async () 
   } finally { page.MDS.sql = realSql; }
   assert.equal(page.store.getMessage(H, rid).ps, "unknown");
   await p(page.engine.decidePayment, H, rid, false);
+});
+
+test("I3: a throw inside the lease's callbacks never leaves the lease held and the caller unanswered", async () => {
+  const within = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error("no answer within " + ms + " ms")), ms))]);
+  // before signing (the pin step throws): released, answered with an error
+  {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    const page = host({ node, db, page: true });
+    await boot(page);
+    const realPin = page.MM.sendpin.pinMinimaSend;
+    page.MM.sendpin.pinMinimaSend = () => { throw new Error("boom"); };   // our own code throws inside the lease callback
+    await assert.rejects(within(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), 1000), (e) => e.code === "MM-E-LEASEOP");
+    page.MM.sendpin.pinMinimaSend = realPin;
+    assert.equal(chain.mail.length, 0);
+    assert.equal(page.engine._leaseLive(), false, "no heartbeat left running");
+    assert.equal((await new Promise((r) => page.store.leaseRead(r))).owner, "", "released");
+  }
+  // while signing (the send command throws): answered, heartbeat stopped, the mark KEPT for the observation path
+  {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    const page = host({ node, db, page: true });
+    await boot(page);
+    const realSubmit = page.AX.signgate.submit;
+    page.AX.signgate.submit = () => { throw new Error("boom"); };        // a throw at the signing step itself
+    await assert.rejects(within(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), 1000));
+    page.AX.signgate.submit = realSubmit;
+    assert.equal(page.engine._leaseLive(), false, "no heartbeat left running");
+    assert.ok((await new Promise((r) => page.store.leaseRead(r))).signing > 0, "the mark stays: the command may have gone out");
+  }
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
