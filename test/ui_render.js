@@ -120,7 +120,7 @@ test("Outbox: a failed send shows Retry and Delete; Retry posts it and it moves 
   pg.$("[data-retry]").click();
   assert.ok(await until(() => chain.mail.length === 1), "re-posted");
   pg.w.MailPanel._open("sent");
-  assert.ok(await until(() => pg.$(".mm-srow .mm-stat") && /On-chain/.test(pg.$(".mm-srow .mm-stat").textContent)), "in Sent, on-chain");
+  assert.ok(await until(() => pg.$(".mm-srow .mm-stat") && /^Sent · blk [0-9,]+ — waiting to see it on chain$/.test(pg.$(".mm-srow .mm-stat").textContent)), "in Sent, honestly not yet confirmed");
   pg.dom.window.close();
 });
 

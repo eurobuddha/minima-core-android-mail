@@ -308,15 +308,67 @@ test("a gap left by a shut app is closed by the backfill; Fetch older mail walks
   assert.ok(svc.logs.some((l) => /MM-W-DEPTH-REFUSED 108>13/.test(l)), svc.logs.join("|"));
   assert.equal(svc.engine.status().scannedTip, 13100);
 });
-test("a page that died mid-send leaves no message stuck in Posting: after 10 minutes it is failed (Retry offered)", async () => {
-  const { page } = pair();
-  await boot(page);
-  page.store.addMessage({ hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "old", frompublickey: V.me.publicId,
-    topublickey: V.peer.publicId, incoming: false, read: true, date: Date.now() - 11 * 60 * 1000, status: "posting", sentblock: 1, type: "text", message: "m" });
-  page.store.addMessage({ hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "pay", frompublickey: V.me.publicId,
-    topublickey: V.peer.publicId, incoming: false, read: true, date: Date.now() - 11 * 60 * 1000, status: "posting", sentblock: 1, type: "payment", message: "" });
-  assert.equal(page.engine.failStalePosting(), 1);
-  assert.equal(page.store.getMessage(page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "pay").status, "posting", "never a payment");
+test("a send left Posting by a dead page is failed by the service after 10 minutes of ITS attempt; a seen coin confirms instead (W6 / S7)", async () => {
+  const { page, svc, chain } = pair();
+  await boot(page); await boot(svc);
+  const h = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, "");
+  const old = Date.now() - 11 * 60 * 1000;
+  const row = (rid, extra) => Object.assign({ hashref: h, randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true,
+    date: old, status: "posting", sentblock: 1, type: "text", message: "m" }, extra);
+  await p(page.store.addMessage, row("old", { postingSince: old }));
+  await p(page.store.addMessage, row("pay", { postingSince: old, type: "payment" }));
+  await p(page.store.addMessage, row("retrying", { postingSince: Date.now() }));                 // an old message whose Retry just started
+  // a stale posting whose coin IS on chain: confirmed, not failed
+  const sent = await p(page.engine.sendMessage, V.peer.publicId, { message: "on chain" });
+  page.store.setStatus(sent.hashref, sent.randomid, { status: "posting", postingSince: old });
+  chain.tip++;
+  await done(svc.engine.tick);
+  await done(page.store.refresh);
+  const st = (rid) => page.store.getMessage(h, rid).status;
+  assert.equal(st("old"), "failed");
+  assert.equal(st("pay"), "posting", "never a payment");
+  assert.equal(st("retrying"), "posting", "a Retry in flight is not flipped");
+  assert.equal(page.store.getMessage(sent.hashref, sent.randomid).status, "confirmed");
+});
+test("S7: 'confirmed' only once the message's own coin is seen on chain, at that coin's block", async () => {
+  const { page, svc, chain, me } = pair();
+  await boot(page); await boot(svc);
+  me.failSend = null;
+  const sent = await p(page.engine.sendMessage, V.peer.publicId, { message: "x" });
+  const coinOf = chain.mail.pop();                                   // submitted, but the coin is not on chain yet
+  for (let i = 0; i < 5; i++) { chain.tip++; await done(svc.engine.tick); }
+  await done(page.store.refresh);
+  assert.equal(page.store.getMessage(sent.hashref, sent.randomid).status, "sent", "height alone proves nothing");
+  coinOf.created = String(chain.tip + 1); chain.mail.push(coinOf); chain.tip++;
+  await done(svc.engine.tick); await done(page.store.refresh);
+  const m = page.store.getMessage(sent.hashref, sent.randomid);
+  assert.equal(m.status, "confirmed"); assert.equal(m.sentblock, chain.tip);
+});
+test("W5: two pages retrying one failed message post it once; Retry after a Delete in another page posts nothing", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const a = host({ node, db, page: true, async: true }), b = host({ node, db, page: true, async: true });
+  await boot(a); await boot(b);
+  node.failSend = "nope";
+  await assert.rejects(p(a.engine.sendMessage, V.peer.publicId, { message: "twice?" }));
+  node.failSend = null;
+  await done(b.store.refresh);
+  const m = a.engine.outbox()[0];
+  const results = await Promise.allSettled([p(a.engine.retrySend, m.hashref, m.randomid), p(b.engine.retrySend, m.hashref, m.randomid)]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1, "one Retry owns the attempt");
+  assert.equal(chain.mail.length, 1, "one post");
+  // Delete in one page while the other still shows the row as failed
+  node.failSend = "nope";
+  await assert.rejects(p(a.engine.sendMessage, V.peer.publicId, { message: "deleted" }));
+  node.failSend = null;
+  await done(b.store.refresh);
+  const d = a.engine.outbox().find((x) => x.message === "deleted");
+  assert.equal(await p(b.engine.discardFailed, d.hashref, d.randomid), true);
+  await assert.rejects(p(a.engine.retrySend, d.hashref, d.randomid), /no longer in the Outbox/);
+  assert.equal(chain.mail.length, 1, "nothing posted for the deleted row");
+  // a conditional write that did not apply does not show in the mirror
+  const ok = await new Promise((r) => a.store.setStatus(m.hashref, m.randomid, { status: "failed" }, "posting", (e, applied) => r(applied)));
+  assert.equal(ok, false);
+  assert.notEqual(a.store.getMessage(m.hashref, m.randomid).status, "failed");
 });
 test("resolveDetail: a contact link or a whole key resolves; known six words resolve; unknown words say so", async () => {
   const { page } = pair();
