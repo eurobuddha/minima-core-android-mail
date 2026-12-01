@@ -48,6 +48,9 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   - the long-term keys while the app runs.
 - **Payments.** A payment is recorded as an intent BEFORE the money moves.
   - If the node's answer is lost, it shows as "Payment outcome unknown". It is never retried and never deletable.
+    After 10 minutes without an answer it can be checked off; the page and the service both make that move, with one
+    conditional write, so it never depends on the service running. If a send is still being signed, the payment says
+    when it can be checked; a signer silent for 30 minutes is treated as gone.
   - The service resolves it to paid only when the node's own history shows ONE transaction that pays exactly that
     address, amount and token, spends at least one coin of this wallet, is on chain (1+ confirmation) and was made
     within an hour of the attempt. Two open payments with the same address, amount and token, or two such

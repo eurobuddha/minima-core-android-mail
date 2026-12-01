@@ -1408,6 +1408,39 @@ test("B1: a dead signer's mark blocks check-off only until the quarantine ends; 
   assert.equal((await new Promise((r) => svc.store.leaseRead(r))).signing, 0, "the service tick cleared the dead mark");
 });
 
+test("B2: with no service running, the page itself moves a stale intent to unknown (conditionally), so it can be checked off", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), other = host({ node, db, page: true });
+  await boot(page); await boot(other);
+  const H = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), old = Date.now() - 11 * 60 * 1000;
+  const row = (rid) => ({ hashref: H, randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true, date: old,
+    status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00", tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "intent", postingSince: old, message: "" });
+  await p(page.store.addMessage, row("7a".repeat(32)));
+  await p(page.store.addMessage, row("7b".repeat(32)));
+  // another context records 7b as PAID; this page's view is stale and must not undo it
+  await done(other.store.refresh);
+  await new Promise((r) => other.store.setStatus(H, "7b".repeat(32), { ps: "paid", txpowid: "0x" + "ee".repeat(32) }, null, r));
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2", "0x00", "Minima", "", ""), (e) => e.code === "open-payment");
+  assert.equal(page.store.getMessage(H, "7a".repeat(32)).ps, "unknown", "aged by the page");
+  assert.equal(page.store.getMessage(H, "7b".repeat(32)).ps, "paid", "a paid row is never moved back");
+  await p(page.engine.decidePayment, H, "7a".repeat(32), false);
+  assert.equal(page.store.getMessage(H, "7a".repeat(32)).ps, "checked-notpaid");
+});
+test("ensureAddr: two contexts with stale views never give one peer two addresses (insert-once, read back)", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME, defaults: 2 }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  const A = node.defaults.slice().sort()[0];
+  svc.store.metaSet("myaddr:0x" + "09".padStart(128, "0"), A);   // the service already gave A to someone (the page has not seen it)
+  await p(page.engine.sendMessage, V.peer.publicId, { message: "from the page" });   // page: A is least used -> A
+  assert.equal(page.store.metaGet("myaddr:" + V.peer.publicId), A);
+  await p(svc.engine.sendMessage, V.peer.publicId, { message: "from the service" });  // service: its view says A is taken -> would pick B
+  assert.equal(svc.store.metaGet("myaddr:" + V.peer.publicId), A, "the stored assignment wins");
+  await done(page.store.refresh); await done(svc.store.refresh);
+  assert.equal(page.store.metaGet("myaddr:" + V.peer.publicId), A);
+  assert.equal(svc.store.metaGet("myaddr:" + V.peer.publicId), A);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
