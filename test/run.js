@@ -1510,6 +1510,39 @@ test("W1: a check-off from a stale view never overwrites a 'paid' another contex
   assert.equal(page.store.metaGet("paychecked:" + rid), undefined, "nothing recorded when it did not apply");
 });
 
+test("W2: a late 'pending' answer never turns a paid row back to queued (poc C); a reply without an id never blanks one", async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (const late of [{ status: false, pending: true, pendinguid: "0x01AB", error: "pending" }, { status: true, response: {} }]) {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    let heldCb = null;
+    const page = host({ node, db, page: true }), svc = host({ node, db });
+    const realCmd = page.MDS.cmd; page.MDS.cmd = (c, cb) => { if (/^send amount:1\.5 /.test(c)) { node.cmd(c); heldCb = cb; return; } realCmd(c, cb); };
+    await boot(page); await boot(svc);
+    p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1.5", "0x00", "Minima", "", "").catch(() => {});
+    await sleep(80);
+    assert.ok(heldCb);
+    await done(svc.store.refresh);
+    const m = svc.engine.openPayments(V.peer.publicId)[0];
+    await new Promise((r) => svc.store.setStatus(m.hashref, m.randomid, { ps: "paid", txpowid: "0x" + "ee".repeat(32) }, null, r));
+    heldCb(late);
+    await sleep(40); await done(svc.store.refresh);
+    const row = svc.store.getMessage(m.hashref, m.randomid);
+    assert.equal(row.ps, "paid"); assert.equal(row.txpowid, "0x" + "ee".repeat(32));
+  }
+});
+test("W2: a row's own txpowid does not stop the history match of that same row", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  const H = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), t = Date.now() - 60000, T = "0x" + "f7".repeat(32), PA = "0x" + "cf".repeat(32);
+  await p(page.store.addMessage, { hashref: H, randomid: "7d".repeat(32), frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true, date: t,
+    status: "posting", sentblock: 0, type: "payment", amount: "9", tokenid: "0x00", tokenname: "Minima", paidto: PA, ps: "unknown", postingSince: t, txpowid: T, message: "" });
+  chain.txpows[T] = { block: chain.tip - 2, inputs: [{ address: node.mine[0] }], outputs: [{ address: PA, tokenid: "0x00", amount: "9" }] };
+  chain.payments.push({ txpowid: T, address: PA, amount: "9", tokenid: "0x00", command: "x", at: t + 1000 });
+  chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
+  assert.equal(page.store.getMessage(H, "7d".repeat(32)).ps, "paid");
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
