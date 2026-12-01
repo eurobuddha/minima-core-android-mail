@@ -19,10 +19,11 @@ const { JSDOM } = loadJsdom();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, ms = 3000) { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await wait(20); } return false; }
 
-function page(node, db) {
+function page(node, db, lang) {
   const html = read("index.html").replace(/<script[^>]*><\/script>/g, "");
   const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://127.0.0.1:9003/0x00/index.html" });
   const w = dom.window, sent = [];
+  if (lang) Object.defineProperty(w.navigator, "language", { value: lang });
   if (!w.crypto || !w.crypto.subtle) Object.defineProperty(w, "crypto", { value: require("node:crypto").webcrypto });   // the WebView has WebCrypto
   if (!w.TextEncoder) { w.TextEncoder = TextEncoder; w.TextDecoder = TextDecoder; }
   let main = null;
@@ -296,4 +297,19 @@ test("backup interop with the desktop's own mailbackup.js, both ways; the restor
   pg2.fire({ event: "inited" });
   assert.ok(await until(() => pg2.$(".mm-self") && pg2.$(".mm-self").textContent.includes(svc.MM.addr.phrase(other.publicId))));
   pg2.dom.window.close();
+});
+
+test("zh / ru / uk: the panel speaks the phone's language from the donor's catalogs; re-worded sentences stay in honest English", async () => {
+  for (const [lang, inbox] of [["zh-CN", "收件箱"], ["ru-RU", null], ["uk-UA", null]]) {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+    const pg = page(node, db, lang);
+    pg.fire({ event: "inited" });
+    assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+    const code = lang.slice(0, 2), cat = pg.w.I18N.catalog(code);
+    assert.ok(cat && Object.keys(cat).length > 200, code + " catalog loaded");
+    assert.equal(pg.$(".mailapp .mm-title").textContent, cat["Inbox"], code + " title");
+    if (inbox) assert.equal(cat["Inbox"], inbox);
+    assert.equal(pg.w.I18N.t("On-chain"), "Sent", "a re-worded sentence is not shown in the desktop's translation of the old wording");
+    pg.dom.window.close();
+  }
 });

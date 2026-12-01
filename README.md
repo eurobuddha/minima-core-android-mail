@@ -55,7 +55,10 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   ASCII passphrase). The file holds the PRIVATE keys. A restored identity takes precedence over the seed-derived one, as
   on the phone; it is kept sealed (nacl secretbox) under a key derived from the node seed, never in clear in the
   database. Whether the phone WebView lets the page download and pick files is a live-node check.
-- **Not in this version:** translations (zh / ru / uk), and QR camera scanning (paste
+- **Languages:** English, 简体中文, Русский and Українська, chosen from the phone's or browser's language. The texts
+  are the Mail panel's own subset of the desktop catalogs (`scripts/gen-i18n.cjs`, checked against the donor). The few
+  sentences this MiniDapp rewords for honesty, and its own dialogs, are shown in English.
+- **Not in this version:** QR camera scanning (paste
   instead).
 
 ## Build and test
