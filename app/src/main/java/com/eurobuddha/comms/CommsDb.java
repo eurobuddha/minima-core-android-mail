@@ -139,6 +139,34 @@ public class CommsDb extends SQLiteOpenHelper {
         return getWritableDatabase().delete(MSG, DELETE_FAILED_WHERE, new String[]{String.valueOf(id)}) == 1;
     }
 
+    /** A row 'posting' this long can no longer be in flight (the longest wait is NodeApi's 180 s write timeout): the
+     *  activity was finishing when the node replied and the callback was dropped, so the row would sit on
+     *  "posting" with neither Retry nor Delete. */
+    static final long STALE_POSTING_MS = 10 * 60 * 1000L;
+
+    /** Outgoing, still 'posting', older than the cutoff (bound as ?), and never a payment row. */
+    static final String STALE_POSTING_WHERE =
+            "incoming=0 AND status='posting' AND (type IS NULL OR type<>'payment') AND date<?";
+
+    /** The single UPDATE that turns stale posting rows into failed+uncertain (their outcome is unknown), skipping
+     *  {@code inFlight} row ids — a retry keeps the message's ORIGINAL date, so a just-retried old row would
+     *  otherwise be failed again while it is genuinely being posted. */
+    static String failStaleSql(java.util.Collection<Long> inFlight) {
+        StringBuilder sb = new StringBuilder("UPDATE " + MSG + " SET status='failed', uncertain=1 WHERE " + STALE_POSTING_WHERE);
+        if (inFlight != null && !inFlight.isEmpty()) {
+            sb.append(" AND id NOT IN (");
+            boolean first = true;
+            for (long id : inFlight) { if (!first) sb.append(','); sb.append(id); first = false; }   // longs only: no injection
+            sb.append(')');
+        }
+        return sb.toString();
+    }
+
+    /** Fail every outgoing non-payment row stuck 'posting' for over 10 minutes. */
+    public void failStalePosting(java.util.Collection<Long> inFlight) {
+        getWritableDatabase().execSQL(failStaleSql(inFlight), new Object[]{System.currentTimeMillis() - STALE_POSTING_MS});
+    }
+
     /** Any status change clears the uncertain flag; only {@link #markFailed} can set it. */
     public void setStatus(long id, String status) {
         ContentValues v = new ContentValues(); v.put("status", status); v.put("uncertain", 0);
