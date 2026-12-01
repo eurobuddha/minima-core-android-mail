@@ -42,7 +42,7 @@ var stored = SVC.engine.threads();
 check(stored.length === 2, 'NEWBLOCK scan stored the desktop vectors as 2 threads (no subject: text + photo; "Lunch")');
 var count = 0; SVC.engine.threads().forEach(function (t) { count += t.count; });
 check(count === 4, '4 messages: text, subject, a 14 000-character photo and a 48 982-byte phone photo; not the one for someone else, not the control coin');
-check(NOTES.length === 1 && NOTES[0].indexOf('4 new messages. Peer: ') === 0, 'one notification: ' + NOTES[0]);
+check(NOTES.length === 1 && NOTES[0] === '4 new messages', 'one notification, with no sender and no text: ' + NOTES[0]);
 check(COMMS.length === 1 && JSON.parse(COMMS[0]).mm === 'changed', 'told the page "changed"');
 
 COMMS.length = 0;
@@ -64,6 +64,12 @@ check(CH.beacons.length === 1, 'the service posts the signed card once the notic
 var proof = null;
 SVC.engine.checkOwnBeacon(function (err, pr) { proof = err ? String(err.message) : pr; });
 check(proof && proof.block === CH.tip, 'and finds its own beacon on chain (signature verified under Rhino)');
+// Everything that leaves through the node's broadcast channels (MDS.notify, MDS.log -> MINIMALOG to every MiniDapp,
+// MDS.comms) carries no message content, no sender, no key and no hex of stored content.
+var said = (LOGS.join('\n') + NOTES.join('\n') + COMMS.join('\n'));
+var leaks = ['hello from the desktop', 'Thursday', 'Lunch', 'Peer', 'round trip', V.peer.publicId.substring(2, 40), V.me.publicId.substring(2, 40), V.peer.phrase, V.me.phrase]
+    .filter(function (x) { return said.indexOf(x) >= 0; });
+check(!leaks.length && !/[0-9a-fA-F]{40}/.test(said), 'no content, name, key, words or hex in any notify / log / comms line' + (leaks.length ? ': ' + leaks.join(',') : ''));
 var dump = (DB.log.join('\n') + LOGS.join('\n') + NOTES.join('\n') + COMMS.join('\n')).toLowerCase();
 check(dump.indexOf(V.seeds.me.substring(2)) < 0 && dump.indexOf('dummy phrase') < 0, 'the seed and phrase appear in no SQL, log, notification or comms');
 

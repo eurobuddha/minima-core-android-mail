@@ -6,7 +6,7 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs"), path = require("node:path");
-const { ROOT, read, MiniSQL, FakeNode, host, p, done, vectors: V } = require("./harness");
+const { ROOT, read, MiniSQL, FakeNode, host, p, done, said, vectors: V } = require("./harness");
 
 const SEED_ME = V.seeds.me, SEED_PEER = V.seeds.peer;
 function boot(h) { return p(h.engine.boot); }
@@ -255,7 +255,7 @@ test("a gap left by a shut app is closed by the backfill; Fetch older mail walks
   me.refuseDepthOver = 20;                          // a node that refuses the window: the pass halves and says so
   chain.tip = 13100;
   await done(svc.engine.tick);
-  assert.ok(svc.logs.some((l) => /coins depth:108 refused — served 13/.test(l)), svc.logs.join("|"));
+  assert.ok(svc.logs.some((l) => /MM-W-DEPTH-REFUSED 108>13/.test(l)), svc.logs.join("|"));
   assert.equal(svc.engine.status().scannedTip, 13100);
 });
 test("a page that died mid-send leaves no message stuck in Posting: after 10 minutes it is failed (Retry offered)", async () => {
@@ -470,4 +470,13 @@ test("a photo as big as the phone sends (sealed just under 49 000 bytes) goes th
   // one character more than fits is refused before anything is signed
   await assert.rejects(p(me.engine.sendMessage, V.peer.publicId, { message: "", type: "image", image: img + "A".repeat(40) }), /too large/);
   assert.equal(chain.mail.length, 1);
+});
+
+// ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
+test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
+  const text = said.join("\n");
+  for (const x of ["hello", "Thursday", "Lunch", "round trip", "from the MiniDapp", "Barry", "Pat", "named", V.peer.phrase, V.me.phrase,
+    V.peer.publicId.slice(2, 40), V.me.publicId.slice(2, 40)]) assert.ok(!text.includes(x), "leaked: " + x);
+  assert.ok(!/[0-9a-fA-F]{40}/.test(text), "a hex run in: " + (text.match(/.*[0-9a-fA-F]{40}.*/) || [""])[0].slice(0, 60));
+  assert.ok(said.length > 0);
 });

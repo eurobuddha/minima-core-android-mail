@@ -34,14 +34,9 @@ function svcEngine() {
     var store = MM.store.create(function (q, cb) { MDS.sql(q, cb); }, svcLog);
     var eng = MM.engine.create({ cmd: AX.mds.cmd, store: store, host: 'service', log: svcLog });
     eng.on('change', function () { SVC.dirty = true; });
-    eng.on('incoming', function (ev) {
-        var m = ev.message, body;
-        if (m.type === 'image') body = 'Photo';
-        else if (m.type === 'payment') body = 'Payment notice: ' + (m.amount || '') + ' ' + (m.tokenid === '0x00' ? 'MINIMA' : String(m.tokenid).toUpperCase() === MM.engine.MXUSD ? 'MxUSD' : 'another token');
-        else body = String(m.message || '').replace(/\s+/g, ' ').trim();
-        if (body.length > 120) body = body.substring(0, 120) + '…';
-        MDS.notify((ev.count > 1 ? ev.count + ' new messages. ' : '') + ev.name + ': ' + body);
-    });
+    // A notification is broadcast by the node to EVERY MiniDapp (NOTIFICATION to "*", and MinimaLogger): it carries no
+    // sender, no text, no subject, no amount. The title is the MiniDapp's name; the count is all it says.
+    eng.on('incoming', function (ev) { MDS.notify(ev.count > 1 ? ev.count + ' new messages' : 'New mail'); });
     SVC.engine = eng;
     return eng;
 }
@@ -51,7 +46,7 @@ function svcBoot() {
     SVC.booting = true;
     svcEngine().boot(function (err) {
         SVC.booting = false;
-        if (err) { svcLog('waiting: ' + err.message); return; }
+        if (err) { svcLog('MM-W-BOOT ' + (err.code || 'error')); return; }
         SVC.booted = true;
         svcLog('ready, version ' + MM.VERSION);
         svcTick();
@@ -81,6 +76,6 @@ MDS.init(function (msg) {
             else if (m.mm === 'renew') SVC.engine.renewAddresses(function () { tell('changed'); });
         }
     } catch (e) {
-        svcLog('event ' + (msg && msg.event) + ' failed: ' + e);
+        svcLog('MM-E-EVENT ' + (msg && msg.event));
     }
 });

@@ -18,14 +18,17 @@ const MiniSQL = fixtures.MiniSQL, FakeNode = fixtures.FakeNode;
  * host({ node, db, page }): one JS context running the engine against `node` (FakeNode.node) and `db` (MiniSQL).
  * page: true gives it timers and an engine created as the page creates it (with `later`).
  */
+/** Every line any host sent to MDS.log / MDS.notify / MDS.comms in this process (the leak test reads it last). */
+const said = [];
 function host(o) {
   const out = { logs: [], notes: [], comms: [], init: null };
+  const push = (arr, s) => { arr.push(String(s)); said.push(String(s)); };
   const MDS = {
     cmd: (c, cb) => { const r = o.node.cmd(c); if (o.async) setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 0); else if (cb) cb(JSON.parse(JSON.stringify(r))); },
     sql: (q, cb) => { const r = o.db.sql(q); if (o.async) setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 0); else if (cb) cb(JSON.parse(JSON.stringify(r))); },
-    log: (s) => out.logs.push(String(s)),
-    notify: (s) => out.notes.push(String(s)),
-    comms: { solo: (s) => out.comms.push(String(s)) },
+    log: (s) => push(out.logs, s),
+    notify: (s) => push(out.notes, s),
+    comms: { solo: (s) => push(out.comms, s) },
     init: (cb) => { out.init = cb; },
     load: () => {}
   };
@@ -38,9 +41,9 @@ function host(o) {
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
   for (const f of LOADS) vm.runInContext(read(f), ctx, { filename: f });
-  const store = vm.runInContext("MM.store", ctx).create((q, cb) => MDS.sql(q, cb), (t) => out.logs.push("store: " + t));
+  const store = vm.runInContext("MM.store", ctx).create((q, cb) => MDS.sql(q, cb), (t) => push(out.logs, t));
   const engine = vm.runInContext("MM.engine", ctx).create({ cmd: vm.runInContext("AX.mds.cmd", ctx), store, host: o.page ? "page" : "service",
-    log: (t) => out.logs.push(t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined });
+    log: (t) => push(out.logs, t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined });
   return Object.assign(out, { ctx, MDS, store, engine, MM: vm.runInContext("MM", ctx), AX: vm.runInContext("AX", ctx) });
 }
 
@@ -48,4 +51,4 @@ function host(o) {
 const p = (fn, ...a) => new Promise((res, rej) => fn(...a, (e, v) => (e ? rej(e) : res(v))));
 const done = (fn, ...a) => new Promise((res) => fn(...a, (v) => res(v)));
 
-module.exports = { ROOT, read, LOADS, MiniSQL, FakeNode, host, p, done, vectors: JSON.parse(read("test/vectors.json")) };
+module.exports = { ROOT, read, LOADS, MiniSQL, FakeNode, host, p, done, said, vectors: JSON.parse(read("test/vectors.json")) };
