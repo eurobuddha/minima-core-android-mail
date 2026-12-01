@@ -51,7 +51,7 @@ test("desktop-sealed blobs open (text, subject, photo at the renderer cap); one 
   for (const s of V.sealed) coin(chain, s.blob);
   chain.tip += 1;
   const fresh = await done(svc.engine.scan);
-  assert.equal(fresh, 4, "text + subject + photo + phone-size photo; notme and the payaddr control coin are not mail");
+  assert.equal(fresh, 5, "text + subject + photo + phone-size photo + the stranger's address request shown as a message (P5); notme is not ours");
   const all = svc.store.all();
   for (const name of ["text", "subject", "image", "phoneimage"]) {
     const w = JSON.parse(blobOf(name).wire), m = all.find((x) => x.randomid === w.randomid);
@@ -62,7 +62,7 @@ test("desktop-sealed blobs open (text, subject, photo at the renderer cap); one 
   }
   assert.ok(!all.some((x) => x.randomid === JSON.parse(blobOf("notme").wire).randomid));
   assert.equal(svc.store.metaGet("pa:" + V.peer.publicId), "0x" + "ab".repeat(32), "the pay address is learned from the signed messages");
-  assert.equal(heard.length, 1); assert.equal(heard[0].count, 4); assert.equal(heard[0].name, "Peer");
+  assert.equal(heard.length, 1); assert.equal(heard[0].count, 5); assert.equal(heard[0].name, "Peer");
 });
 test("thread keys, scan depths, payaddr learning and the stored row match the desktop's own functions", () => {
   const h = host({ node: FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME }), db: MiniSQL.create() });
@@ -855,7 +855,7 @@ function twoNodes() {
   const chain = FakeNode.chain();
   const meNode = FakeNode.node({ chain, seed: SEED_ME, payaddr: "0x" + "be".repeat(32) }), peerNode = FakeNode.node({ chain, seed: SEED_PEER, payaddr: "0x" + "cf".repeat(32) });
   const meDb = MiniSQL.create(), peerDb = MiniSQL.create();
-  return { chain, meNode, peerNode, mePage: host({ node: meNode, db: meDb, page: true }), meSvc: host({ node: meNode, db: meDb }),
+  return { chain, meNode, peerNode, __meDb: meDb, mePage: host({ node: meNode, db: meDb, page: true }), meSvc: host({ node: meNode, db: meDb }),
     peerPage: host({ node: peerNode, db: peerDb, page: true }), peerSvc: host({ node: peerNode, db: peerDb }) };
 }
 test("pay options: Minima and MxUSD rows with the node's sendable balances", async () => {
@@ -962,27 +962,38 @@ test("a failed receipt is not a failed payment: the row stays, is never deletabl
   assert.equal(t.chain.payments.length, 1, "the money was sent once");
   assert.equal(t.chain.mail.length, 1, "the receipt now");
 });
-test("the pay-address handshake: a live request is answered once per peer per 10 minutes, at most 24 an hour, never from history", async () => {
+test("P5: a stranger's pay-address request is NOT answered but shown; adding them as a contact answers it once", async () => {
   const t = twoNodes();
-  await boot(t.peerPage); await boot(t.meSvc);
+  await boot(t.peerPage); await boot(t.meSvc); await boot(t.mePage);
   await p(t.peerPage.engine.requestPayaddr, V.me.publicId);
-  await p(t.peerPage.engine.requestPayaddr, V.me.publicId);        // a second request from the same peer at once
   t.chain.tip++; await done(t.meSvc.engine.tick);
-  const replies = () => t.chain.mail.length - 2;
-  assert.equal(replies(), 1, "one reply");
+  assert.equal(t.chain.mail.length, 1, "no reply to a stranger");
+  await done(t.mePage.store.refresh);
+  const row = t.mePage.engine.thread(t.mePage.engine.threads()[0].hashref)[0];
+  assert.match(row.message, /asked for your Minima receiving address\. Mail did not share it/);
+  await p(t.mePage.engine.addContact, V.peer.publicId, "Peer");
+  assert.equal(t.chain.mail.length, 2, "answered once the owner adds them");
   await boot(t.peerSvc);
-  t.chain.tip++; await done(t.peerSvc.engine.tick);
-  await done(t.peerPage.store.refresh);
-  assert.equal(t.peerPage.engine.resolvePayaddr(V.me.publicId), t.meSvc.store.metaGet("myaddr:" + V.peer.publicId), "the peer learned the address my wallet made for IT");
-  // 30 fresh "peers" (forged keys) in one hour: at most 24 replies in all
-  const fakes = [];
-  for (let i = 0; i < 30; i++) fakes.push(host({ node: FakeNode.node({ chain: t.chain, seed: "0x" + (i + 100).toString(16).padStart(64, "4") }), db: MiniSQL.create(), page: true }));
-  for (const f of fakes) { await boot(f); await p(f.engine.requestPayaddr, V.me.publicId); }
-  const before = t.chain.mail.length;
-  for (let i = 0; i < 3; i++) { t.chain.tip++; await done(t.meSvc.engine.tick); }
-  assert.equal(t.chain.mail.length - before, 23, "24 in the hour, one already used");
+  t.chain.tip++; await done(t.peerSvc.engine.tick); await done(t.peerPage.store.refresh);
+  assert.equal(t.peerPage.engine.resolvePayaddr(V.me.publicId), t.mePage.store.metaGet("myaddr:" + V.peer.publicId));
 });
-
+test("P5: a contact's requests are answered at most once per 10 minutes and 24 an hour, and a restart does not reset the counters", async () => {
+  const t = twoNodes();
+  await boot(t.meSvc);
+  const fakes = [];
+  for (let i = 0; i < 26; i++) fakes.push(host({ node: FakeNode.node({ chain: t.chain, seed: "0x" + (i + 100).toString(16).padStart(64, "4") }), db: MiniSQL.create(), page: true }));
+  for (const f of fakes) { await boot(f); t.meSvc.store.addContact(f.engine.myIdentity().publicId, "c"); }
+  for (const f of fakes.slice(0, 20)) await p(f.engine.requestPayaddr, V.me.publicId);
+  await p(fakes[0].engine.requestPayaddr, V.me.publicId);                     // the same peer again at once
+  t.chain.tip++; await done(t.meSvc.engine.tick); await done(t.meSvc.engine.tick);
+  const after20 = t.chain.mail.length;
+  assert.equal(after20, 21 + 20, "20 replies, none twice");
+  const restarted = host({ node: t.meNode, db: t.__meDb });
+  await boot(restarted);
+  for (const f of fakes.slice(20)) await p(f.engine.requestPayaddr, V.me.publicId);
+  t.chain.tip++; await done(restarted.engine.tick); await done(restarted.engine.tick);
+  assert.equal(t.chain.mail.length - after20, 6 + 4, "6 requests, only 4 more replies: 24 an hour, across the restart");
+});
 test("W2 regression: a coin is hashed once ever; re-listing the window on later blocks costs no hashing", async () => {
   const { svc, chain } = pair();
   await boot(svc);

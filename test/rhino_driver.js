@@ -73,10 +73,10 @@ onServiceThread('NEWBLOCK with the desktop vectors', function () { MAIN({ event:
 // the per-tick decrypt budget (8 s) may carry some to the next ticks, as on a slow phone
 for (var k = 0; k < 10 && SVC.engine.backfillStatus().queued; k++) onServiceThread('timer', function () { MAIN({ event: 'MDS_TIMER_10SECONDS', data: {} }); });
 var count = 0; SVC.engine.threads().forEach(function (t) { count += t.count; });
-check(count === 4, '4 messages: text, subject, a 14 000-character photo and a 48 982-byte phone photo; not the one for someone else, not the control coin');
+check(count === 5, '5 rows: text, subject, a 14 000-character photo, a 48 982-byte phone photo, and the stranger\'s pay-address request shown (not answered); not the one for someone else');
 check(NOTES.length >= 1 && NOTES.every(function (n) { return n === 'New mail' || /^\d+ new messages$/.test(n); }), 'notifications carry no sender and no text: ' + NOTES.join(' / '));
 check(COMMS.length >= 1 && JSON.parse(COMMS[0]).mm === 'changed', 'told the page "changed"');
-check(CH.mail.length === V.sealed.length + 1, 'the desktop vector\'s pay-address request was answered once, sealed and posted under Rhino');
+check(CH.mail.length === V.sealed.length, 'a STRANGER\'s pay-address request is not answered automatically (P5)');
 
 // 3. 400 rows written by ANOTHER context, then the service's next pass refreshes over them (audit S5)
 var other = MM.store.create(function (q, cb) { cb(DB.sql(q)); }, function () {});
