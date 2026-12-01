@@ -1543,6 +1543,21 @@ test("W2: a row's own txpowid does not stop the history match of that same row",
   assert.equal(page.store.getMessage(H, "7d".repeat(32)).ps, "paid");
 });
 
+test("W3: a fence read-back that took over 60 s, or ran backwards, is not proof: nothing is signed", async () => {
+  for (const shift of [61000, -5000]) {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    const page = host({ node, db, page: true });
+    await boot(page);
+    const realSql = page.MDS.sql, realNow = Date.now;
+    page.MDS.sql = (q, cb) => { if (/SET `signing`=/.test(q)) { const base = realNow(); Date.now = () => base + shift; } realSql(q, cb); };
+    try {
+      await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1", "0x00", "Minima", "", ""), (e) => e.code === "busy");
+    } finally { Date.now = realNow; page.MDS.sql = realSql; }
+    assert.equal(chain.payments.length, 0, "never signed");
+    assert.equal((await new Promise((r) => page.store.leaseRead(r))).signing, 0, "released: nothing was signed");
+  }
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
