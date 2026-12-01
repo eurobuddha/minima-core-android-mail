@@ -41,15 +41,23 @@
         var addr = param(c, 'address'), depth = Number(param(c, 'depth') || 0);
         if (self.refuseDepthOver && depth > self.refuseDepthOver) return { status: false, pending: false, error: 'too deep' };
         var list = addr === '0x434841494E4D41494C' ? ch.mail : addr === '0x4D41494C4144445231' ? ch.beacons : [];
-        var st = param(c, 'state');
-        return ok(list.filter(function (x) { return x.created >= ch.tip - depth && (!st || (x.state[0] && x.state[0].data === st)); })
-          .sort(function (a, b) { return b.created - a.created; }));
+        var st = param(c, 'state'), simple = param(c, 'simplestate') === 'true';
+        return ok(list.filter(function (x) { return x.created >= ch.tip - depth && (!st || (x.state[0] && String(x.state[0].data).toUpperCase() === st.toUpperCase())); })
+          .sort(function (a, b) { return b.created - a.created; })
+          .map(function (x) {
+            if (!simple) return x;
+            var o = {}, k, y = {};   // Coin.toJSON(simplestate): { "<port>": "<data>" }
+            x.state.forEach(function (v) { o[String(v.port)] = v.data; });
+            for (k in x) if (x.hasOwnProperty(k)) y[k] = x[k];
+            y.state = o;
+            return y;
+          }));
       }
       if (verb === 'send') {
         if (!self.writemode) return { status: false, pending: true, pendinguid: '0x02', error: 'This command needs to be confirmed and is now pending..' };
         if (self.failSend) return { status: false, pending: false, error: self.failSend };
         var m = / state:(\{[^ ]*\})(?: |$)/.exec(c), state = m ? JSON.parse(m[1]) : {}, ports = [];
-        for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: state[k] });
+        for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: /^0x[0-9a-fA-F]+$/.test(state[k]) ? '0x' + state[k].substring(2).toUpperCase() : state[k] });
         var coin = { coinid: '0x' + (1000000 + (++ch.seq)).toString(16) + rep('0', 56), address: param(c, 'address'), amount: param(c, 'amount'),
           tokenid: param(c, 'tokenid') || '0x00', created: String(ch.tip), state: ports };
         if (coin.address === '0x434841494E4D41494C') ch.mail.push(coin);

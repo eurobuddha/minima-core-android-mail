@@ -278,3 +278,98 @@ test("resolveDetail: a contact link or a whole key resolves; known six words res
   const d = await p(page.engine.resolveDetail, V.peer.phrase.split("-").join(" "));
   assert.equal(d.key, V.peer.publicId); assert.equal(d.via, "sent");
 });
+
+// ---------------------------------------------------------------- six words: cards, beacons, the notice, confirmation
+function beaconCount(chain) { return chain.beacons.length; }
+test("the signed card is the desktop's, byte for byte", async () => {
+  const { svc } = pair();
+  await boot(svc);
+  const id = svc.engine.myIdentity();
+  assert.equal(id.words, V.cards.me.phrase);
+  const card = svc.MM.addr.card(svc.AX.identity.fromSeed(V.seeds.me, "minima-comms"));
+  assert.deepEqual(JSON.parse(JSON.stringify(card)), V.cards.me);
+  assert.equal(svc.MM.addr.verify(V.cards.peer.key, V.cards.peer.sig, V.cards.peer.phrase), true);
+  assert.equal(svc.MM.addr.verify(V.cards.peer.key, V.cards.me.sig, V.cards.peer.phrase), false);
+});
+test("nothing is published before the one-time notice; answered, the service posts the card and the page sees it", async () => {
+  const { svc, page, chain, me } = pair();
+  await boot(svc); await boot(page);
+  assert.equal(await p(page.engine.publishNoticeDue), true);
+  assert.equal(page.engine.myIdentity().published, false);
+  chain.tip++; await done(svc.engine.tick);
+  assert.equal(beaconCount(chain), 0, "the notice is owed: no post");
+  await p(page.engine.answerPublishNotice, true);
+  await done(svc.store.refresh);
+  await done(svc.engine.renewAddresses);
+  assert.equal(beaconCount(chain), 1);
+  const b = chain.beacons[0], st = {};
+  b.state.forEach((v) => { st[v.port] = v.data; });
+  assert.equal(st[0], svc.MM.addr.tag(V.me.phrase));
+  assert.equal(st[1].toLowerCase(), V.me.publicId);
+  assert.equal(st[2].toLowerCase(), "0x" + V.cards.me.sig);
+  assert.match(me.log.filter((c) => c.includes("0x4D41494C4144445231")).pop(), /^send amount:0\.000000001 address:0x4D41494C4144445231 tokenid:0x00 state:.* fromaddress:0x[0-9a-f]{64}$/);
+  const proof = await p(page.engine.checkOwnBeacon);
+  assert.equal(proof.block, chain.tip);
+  await done(page.store.refresh);
+  assert.equal(page.engine.myIdentity().published, true);
+  await done(svc.engine.renewAddresses);
+  assert.equal(beaconCount(chain), 1, "renewed at most every four hours, and not while the chain shows it");
+  // another install of the same identity finds it on chain: not asked again
+  const other = host({ node: me, db: MiniSQL.create() });
+  await boot(other);
+  assert.equal(await p(other.engine.publishNoticeDue), false);
+  assert.equal(other.store.metaGet("mail-address-notice"), "published-before");
+});
+test("declining the notice turns publication off for good, until it is turned on", async () => {
+  const { svc, page, chain } = pair();
+  await boot(svc); await boot(page);
+  const id = await p(page.engine.answerPublishNotice, false);
+  assert.equal(id.published, false);
+  await done(svc.store.refresh); await done(svc.engine.renewAddresses);
+  assert.equal(beaconCount(chain), 0);
+  await p(page.engine.setPublication, V.me.publicId, true);
+  await done(svc.store.refresh); await done(svc.engine.renewAddresses);
+  assert.equal(beaconCount(chain), 1);
+});
+test("six words resolve from a beacon; the first send to that key waits for the whole key to be confirmed", async () => {
+  const chain = FakeNode.chain();
+  const peerNode = FakeNode.node({ chain, seed: SEED_PEER }), peerDb = MiniSQL.create();
+  const peerSvc = host({ node: peerNode, db: peerDb }), peerPage = host({ node: peerNode, db: peerDb, page: true });
+  await boot(peerSvc); await boot(peerPage);
+  await p(peerPage.engine.answerPublishNotice, true);
+  await done(peerSvc.store.refresh); await done(peerSvc.engine.renewAddresses);
+  chain.tip += 5;
+  const mePage = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
+  await boot(mePage);
+  const d = await p(mePage.engine.resolveDetail, V.peer.phrase);
+  assert.equal(d.key, V.peer.publicId); assert.equal(d.via, "beacon"); assert.equal(d.confirm, true);
+  assert.equal(d.first, chain.tip - 5); assert.equal(d.tip, chain.tip);
+  await assert.rejects(p(mePage.engine.sendMessage, d.key, { message: "hi" }), /Confirm the recipient/);
+  await p(mePage.engine.confirmRecipient, d.key);
+  assert.equal((await p(mePage.engine.sendMessage, d.key, { message: "hi" })).status, "sent");
+  assert.equal((await p(mePage.engine.resolveDetail, V.peer.phrase)).confirm, false, "confirmed once, remembered");
+});
+test("a beacon whose key does not belong to the words, or whose signature fails, is ignored", async () => {
+  const { page, chain } = pair();
+  await boot(page);
+  const tag = page.MM.addr.tag(V.peer.phrase);
+  chain.beacons.push({ coinid: "0x01", address: "0x4D41494C4144445231", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip),
+    state: [{ port: 0, data: tag }, { port: 1, data: V.me.publicId }, { port: 2, data: "0x" + V.cards.me.sig }] });
+  chain.beacons.push({ coinid: "0x02", address: "0x4D41494C4144445231", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip),
+    state: [{ port: 0, data: tag }, { port: 1, data: V.peer.publicId }, { port: 2, data: "0x" + V.cards.me.sig }] });
+  await assert.rejects(p(page.engine.resolveDetail, V.peer.phrase), /No published address/);
+});
+test("a contact's card can be relayed once it is found on chain; a stranger's cannot", async () => {
+  const chain = FakeNode.chain();
+  const peerNode = FakeNode.node({ chain, seed: SEED_PEER }), peerDb = MiniSQL.create();
+  const peerSvc = host({ node: peerNode, db: peerDb });
+  await boot(peerSvc);
+  await p(peerSvc.engine.answerPublishNotice, true);
+  await done(peerSvc.engine.renewAddresses);
+  const mePage = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
+  await boot(mePage);
+  await assert.rejects(p(mePage.engine.setPublication, V.peer.publicId, true), /verified contact card/);
+  mePage.store.addContact(V.peer.publicId, "Peer");
+  await p(mePage.engine.setPublication, V.peer.publicId, true);
+  assert.equal(mePage.engine.contacts()[0].published, true);
+});

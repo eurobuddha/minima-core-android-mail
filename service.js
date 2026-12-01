@@ -78,6 +78,7 @@ MDS.init(function (msg) {
             if (!SVC.booted) { svcBoot(); return; }
             if (m.mm === 'scan') SVC.engine.scan(function () { SVC.dirty = false; tell('changed'); });
             else if (m.mm === 'backfill') { SVC.engine.startBackfill(); tell('changed'); }
+            else if (m.mm === 'renew') SVC.engine.renewAddresses(function () { tell('changed'); });
         }
     } catch (e) {
         svcLog('event ' + (msg && msg.event) + ' failed: ' + e);

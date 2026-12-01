@@ -54,6 +54,13 @@ test("the verbatim desktop panel renders, receives, opens a thread, replies, and
   assert.match(pg.$(".mm-self").textContent, new RegExp("you · " + V.me.phrase));
   assert.match(pg.$(".mm-empty").textContent, /No mail yet/);
 
+  // the one-time publication notice, before anything is posted; answering it asks service.js (the beacon sender)
+  assert.ok(await until(() => pg.$(".mm-dlg .mm-dtitle") && pg.$(".mm-dlg .mm-dtitle").textContent === "Publish your Mail address?"), "notice shown");
+  assert.ok(!chain.beacons.length && !meNode.log.some((c) => c.startsWith("send ")), "nothing posted before the answer");
+  pg.$(".mm-dlg .mm-dok").click();
+  assert.ok(await until(() => pg.sent.some((m) => m.mm === "renew" && m.from === "page")), "the service is asked to post the card");
+  assert.ok(await until(() => !pg.$(".mm-dlg")), "notice closed");
+
   // a peer on another node writes; this node's service.js receives it and tells the page
   const peer = host({ node: FakeNode.node({ chain, seed: V.seeds.peer }), db: MiniSQL.create(), page: true });
   await p(peer.engine.boot);

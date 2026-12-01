@@ -57,6 +57,13 @@ var blob = CH.mail[CH.mail.length - 1].state[0].data;
 var opened = AX.identity.openValid(peer, blob);
 var wire = opened && JSON.parse(AX.hex.utf8Decode(opened.plaintext));
 check(wire && wire.message === 'round trip under Rhino' && wire.to === V.peer.publicId && opened.fromPublicId === V.me.publicId, 'the peer identity opens it, signature valid');
+check(CH.beacons.length === 0, 'no address beacon before the one-time notice is answered');
+SVC.engine.answerPublishNotice(true, function () {});
+MAIN({ event: 'MDSCOMMS', data: { public: false, message: JSON.stringify({ mm: 'renew', from: 'page' }) } });
+check(CH.beacons.length === 1, 'the service posts the signed card once the notice is answered');
+var proof = null;
+SVC.engine.checkOwnBeacon(function (err, pr) { proof = err ? String(err.message) : pr; });
+check(proof && proof.block === CH.tip, 'and finds its own beacon on chain (signature verified under Rhino)');
 var dump = (DB.log.join('\n') + LOGS.join('\n') + NOTES.join('\n') + COMMS.join('\n')).toLowerCase();
 check(dump.indexOf(V.seeds.me.substring(2)) < 0 && dump.indexOf('dummy phrase') < 0, 'the seed and phrase appear in no SQL, log, notification or comms');
 
