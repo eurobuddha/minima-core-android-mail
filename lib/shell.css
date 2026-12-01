@@ -1,0 +1,35 @@
+/*
+ * shell.css: the page around the vendored Mail panel (vendor/desktop/mail.css stays byte-identical). It gives the
+ * panel a full-height host, and styles the few shared dialogs the panel borrows from the desktop shell
+ * (overlay / modal / btn / field__input / seg / view__desc / toast), in the panel's own paper and dark palette.
+ */
+html, body { height: 100%; margin: 0; }
+body { background: #FAF9F6; color: #1C1B1A; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-text-size-adjust: 100%; }
+@media (prefers-color-scheme: dark) { body { background: #0A0A0F; color: #FFFFFF; } }
+#view-mail { position: relative; height: 100%; }
+#view-mail #mailBody, #view-mail #mailBody > .mailapp { height: 100%; }
+#view-mail .mailapp { position: relative; display: flex; flex-direction: column; min-height: 0; }
+
+.overlay { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.6); display: grid; place-items: center; padding: 16px; }
+.modal { width: min(420px, 100%); max-height: calc(100% - 32px); overflow-y: auto; box-sizing: border-box; padding: 20px; border-radius: 14px;
+  background: #FFFFFF; color: #1C1B1A; box-shadow: 0 18px 40px -12px rgba(0,0,0,.6); }
+.modal__title { font-size: 17px; font-weight: 700; margin-bottom: 10px; }
+.view__desc { font-size: 14px; color: #6E6A63; margin-bottom: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.field__input { width: 100%; box-sizing: border-box; padding: 10px 12px; font: inherit; font-size: 15px; border: 1px solid #E8E6E0; border-radius: 10px; background: #FFFFFF; color: inherit; }
+.seg { display: flex; gap: 8px; margin-top: 12px; }
+.btn { font: inherit; font-size: 15px; font-weight: 600; padding: 10px 14px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; }
+.btn--full { width: 100%; margin-top: 6px; }
+.seg .btn--full { margin-top: 0; }
+.btn--primary { background: #F7931A; color: #FFFFFF; }
+.btn--outline { background: transparent; border-color: #E8E6E0; color: inherit; }
+.btn--danger { background: #D9483B; color: #FFFFFF; }
+.mail-address-entry fieldset { min-width: 0; }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px); box-sizing: border-box;
+  padding: 10px 16px; border-radius: 12px; background: #1C1B1A; color: #FFFFFF; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.toast.err { background: #D9483B; }
+.toast.ok { background: #1F9D5B; }
+@media (prefers-color-scheme: dark) {
+  .modal { background: #15151F; color: #FFFFFF; }
+  .field__input, .btn--outline { border-color: #262633; }
+  .view__desc { color: #9A9AA8; }
+}

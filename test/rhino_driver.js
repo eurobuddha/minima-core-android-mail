@@ -1,24 +1,64 @@
 /*
- * rhino_driver.js (scaffold gate): runs service.js's whole MDS.load chain under the node's own Rhino 1.7.14 with
- * ServiceJSRunner's flags and no timers, then derives the identity from a DUMMY seed and opens / seals against the
- * DESKTOP's libsodium vectors (test/vectors.json). Rhino shell globals: load, readFile, print, quit.
+ * rhino_driver.js: the Rhino gate. Runs the REAL service.js (its own MDS.load chain, every file) under the node's actual
+ * engine, Rhino 1.7.14 with the flags ServiceJSRunner uses (-version 200, -opt -1), with no timers (the service
+ * scope has none), against the scripted node and the H2 stand-in. It boots from a DUMMY seed, receives the desktop's
+ * own sealed vectors through NEWBLOCK, answers the page's scan request, and seals and opens a round trip.
+ * Uses the Rhino shell's load / readFile / print / quit. Run from the repository root (test/rhino.sh does).
  */
-setTimeout = undefined; clearTimeout = undefined;
-var V = JSON.parse(readFile('test/vectors.json')), MAIN = null, FAILS = 0;
-var MDS = { load: function (f) { load(f); }, log: function () {}, init: function (cb) { MAIN = cb; },
-    cmd: function (c, cb) { if (cb) cb({ status: true, response: { random: '0x' + new Array(65).join('5a') } }); } };
+setTimeout = undefined; clearTimeout = undefined;   // the service scope has no timers
+load('test/minisql.js');
+load('test/fakenode.js');
+var V = JSON.parse(readFile('test/vectors.json'));
+var CH = FakeNode.chain(), NODE = FakeNode.node({ chain: CH, seed: V.seeds.me }), DB = MiniSQL.create();
+var NOTES = [], COMMS = [], LOGS = [], MAIN = null, FAILS = 0;
+function copyOf(r) { return JSON.parse(JSON.stringify(r)); }
+var MDS = {
+    load: function (f) { load(f); },
+    cmd: function (c, cb) { var r = NODE.cmd(c); if (cb) cb(copyOf(r)); },
+    sql: function (q, cb) { var r = DB.sql(q); if (cb) cb(copyOf(r)); },
+    log: function (s) { LOGS.push(String(s)); },
+    notify: function (s) { NOTES.push(String(s)); },
+    comms: { solo: function (s) { COMMS.push(String(s)); } },
+    init: function (cb) { MAIN = cb; }
+};
 function check(ok, what) { if (ok) print('  ok   ' + what); else { FAILS++; print('  FAIL ' + what); } }
+
 load('service.js');
-check(typeof MAIN === 'function', 'service.js loaded its whole MDS.load chain');
-var me = AX.identity.fromSeed(V.seeds.me, 'minima-comms'), peer = AX.identity.fromSeed(V.seeds.peer, 'minima-comms');
-check(me.publicId() === V.me.publicId, 'publicId equals the desktop libsodium identity');
-var n = 0;
-V.sealed.forEach(function (s) { var o = AX.identity.openValid(s.to === 'me' ? me : peer, s.blob); if (o && AX.hex.utf8Decode(o.plaintext) === s.wire) n++; });
-check(n === V.sealed.length, 'all ' + V.sealed.length + ' desktop-sealed blobs open byte-exact, signatures valid');
-check(AX.identity.open(me, V.sealed.filter(function (s) { return s.name === 'notme'; })[0].blob) === null, 'a blob for someone else does not open');
-AX.prng.initService(function (err) { check(!err, 'service entropy wired'); });
-var blob = AX.identity.seal(me, V.peer.publicId, AX.hex.utf8('round trip'));
-var back = AX.identity.openValid(peer, blob);
-check(back && AX.hex.utf8Decode(back.plaintext) === 'round trip' && back.fromPublicId === V.me.publicId, 'seal under Rhino, open with the peer key');
+check(typeof MAIN === 'function', 'service.js loaded its whole MDS.load chain and registered MDS.init');
+MAIN({ event: 'inited' });
+check(SVC.booted === true, 'booted from the vault seed (WRITE trust)');
+var me = SVC.engine.myIdentity();
+check(me.publicId === V.me.publicId, 'publicId equals the desktop libsodium identity for the same seed');
+check(me.words === V.me.phrase, 'six words equal the desktop: ' + me.words);
+
+for (var i = 0; i < V.sealed.length; i++) {
+    CH.mail.push({ coinid: '0x' + (7000 + i).toString(16), address: '0x434841494E4D41494C', amount: '0.000000001', tokenid: '0x00',
+        created: String(CH.tip), state: [{ port: 99, type: 1, data: '0x' + V.sealed[i].blob }] });
+}
+CH.tip++;
+COMMS.length = 0;
+MAIN({ event: 'NEWBLOCK', data: {} });
+var stored = SVC.engine.threads();
+check(stored.length === 2, 'NEWBLOCK scan stored the desktop vectors as 2 threads (no subject: text + photo; "Lunch")');
+var count = 0; SVC.engine.threads().forEach(function (t) { count += t.count; });
+check(count === 3, '3 messages: text, subject, 14 000-character photo; not the one for someone else, not the control coin');
+check(NOTES.length === 1 && NOTES[0].indexOf('3 new messages. Peer: ') === 0, 'one notification: ' + NOTES[0]);
+check(COMMS.length === 1 && JSON.parse(COMMS[0]).mm === 'changed', 'told the page "changed"');
+
+COMMS.length = 0;
+MAIN({ event: 'MDSCOMMS', data: { public: false, message: JSON.stringify({ mm: 'scan', from: 'page' }) } });
+check(COMMS.length === 1, 'answered the page\'s scan request');
+
+var sent = null;
+SVC.engine.sendMessage(V.peer.publicId, { message: 'round trip under Rhino', subject: 'R' }, function (err, row) { sent = err ? String(err.message) : row; });
+check(sent && sent.status === 'sent', 'sealed and posted through the pin and the lease: ' + (sent && sent.status));
+var peer = AX.identity.fromSeed(V.seeds.peer, 'minima-comms');
+var blob = CH.mail[CH.mail.length - 1].state[0].data;
+var opened = AX.identity.openValid(peer, blob);
+var wire = opened && JSON.parse(AX.hex.utf8Decode(opened.plaintext));
+check(wire && wire.message === 'round trip under Rhino' && wire.to === V.peer.publicId && opened.fromPublicId === V.me.publicId, 'the peer identity opens it, signature valid');
+var dump = (DB.log.join('\n') + LOGS.join('\n') + NOTES.join('\n') + COMMS.join('\n')).toLowerCase();
+check(dump.indexOf(V.seeds.me.substring(2)) < 0 && dump.indexOf('dummy phrase') < 0, 'the seed and phrase appear in no SQL, log, notification or comms');
+
 if (FAILS) { print('RHINO GATE FAILED: ' + FAILS); quit(1); }
 print('RHINO GATE OK');

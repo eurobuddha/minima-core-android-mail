@@ -2,10 +2,43 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- scripts only from this MiniDapp (mds.js is served by the node itself); no plugins, no frames, no form posts -->
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'" />
   <title>Minima Mail</title>
+  <link rel="icon" href="icon.svg" />
+  <link rel="stylesheet" href="vendor/desktop/mail.css" />
+  <link rel="stylesheet" href="lib/shell.css" />
 </head>
 <body>
-  <p>Minima Mail 1.99.0 is a build scaffold: nothing to use yet.</p>
+  <div id="view-mail" class="view--active"><div id="mailBody"></div></div>
+  <div id="toast" class="toast" role="status" style="display:none"></div>
+  <script src="mds.js"></script>
+  <script src="vendor/atomix/rhino_shim.js"></script>
+  <script src="vendor/atomix/nacl.js"></script>
+  <script src="vendor/atomix/blake.js"></script>
+  <script src="vendor/atomix/sha256.js"></script>
+  <script src="vendor/atomix/sha512.js"></script>
+  <script src="vendor/atomix/hex.js"></script>
+  <script src="vendor/atomix/flow.js"></script>
+  <script src="vendor/atomix/ax_sodium.js"></script>
+  <script src="vendor/atomix/identity.js"></script>
+  <script src="vendor/atomix/mdsw.js"></script>
+  <script src="vendor/atomix/signgate.js"></script>
+  <script src="vendor/atomix/prng.js"></script>
+  <script src="vendor/desktop/i18n.js"></script>
+  <script src="vendor/desktop/mailicons.js"></script>
+  <script src="vendor/desktop/paylabel.js"></script>
+  <script src="vendor/desktop/qrcode.js"></script>
+  <script src="vendor/desktop/tokenicons.js"></script>
+  <script src="lib/version.js"></script>
+  <script src="lib/words.js"></script>
+  <script src="lib/strings.js"></script>
+  <script src="lib/mailaddr.js"></script>
+  <script src="lib/sendpin.js"></script>
+  <script src="lib/mailstore.js"></script>
+  <script src="lib/mailengine.js"></script>
+  <script src="vendor/desktop/mail.js"></script>
+  <script src="lib/shell.js"></script>
 </body>
 </html>

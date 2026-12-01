@@ -1,0 +1,99 @@
+/*
+ * ui_render.js: the page, end to end in jsdom. index.html's scripts run in its order (all but the node-served mds.js,
+ * replaced by an asynchronous MDS over the scripted node and the H2 stand-in), so the VERBATIM desktop panel renders
+ * through lib/shell.js. A service engine on the same database delivers mail, the page is told "changed", and the
+ * screens a person uses are driven by clicks. node --test test/ui_render.js
+ *
+ * jsdom is taken from this repo's node_modules when present, else from the sibling AtomiX MiniDapp's (no install).
+ */
+const test = require("node:test");
+const assert = require("node:assert");
+const path = require("node:path");
+const { ROOT, read, MiniSQL, FakeNode, host, p, done, vectors: V } = require("./harness");
+
+function loadJsdom() {
+  try { return require("jsdom"); } catch (e) { /* fall through */ }
+  return require(path.join(ROOT, "../atomix-mds/node_modules/jsdom"));
+}
+const { JSDOM } = loadJsdom();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms = 3000) { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await wait(20); } return false; }
+
+function page(node, db) {
+  const html = read("index.html").replace(/<script[^>]*><\/script>/g, "");
+  const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://127.0.0.1:9003/0x00/index.html" });
+  const w = dom.window, sent = [];
+  let main = null;
+  const later = (cb, r) => setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 1);
+  w.MDS = {
+    cmd: (c, cb) => later(cb, node.cmd(c)),
+    sql: (q, cb) => later(cb, db.sql(q)),
+    log: () => {}, notify: () => {},
+    comms: { solo: (s) => sent.push(JSON.parse(s)) },
+    init: (cb) => { main = cb; }
+  };
+  const scripts = [...read("index.html").matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]).filter((s) => s !== "mds.js");
+  for (const s of scripts) w.eval(read(s) + "\n//# sourceURL=" + s);
+  return { dom, w, doc: w.document, sent, fire: (ev) => main(ev), $: (sel) => w.document.querySelector(sel), $$: (sel) => [...w.document.querySelectorAll(sel)] };
+}
+
+test("no WRITE trust: the page says how to grant it (and nothing else happens)", async () => {
+  const node = FakeNode.node({ chain: FakeNode.chain(), seed: V.seeds.me, writemode: false });
+  const pg = page(node, MiniSQL.create());
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => /WRITE permission/.test((pg.$(".mm-empty") || {}).textContent || "")), pg.doc.body.textContent);
+  assert.ok(!node.log.some((c) => c.startsWith("vault")), "the seed is not even asked for");
+});
+
+test("the verbatim desktop panel renders, receives, opens a thread, replies, and shows identifiers whole", async () => {
+  const chain = FakeNode.chain();
+  const meNode = FakeNode.node({ chain, seed: V.seeds.me }), meDb = MiniSQL.create();
+  const pg = page(meNode, meDb);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title") && pg.$(".mailapp .mm-title").textContent === "Inbox"), "inbox drawn");
+  assert.match(pg.$(".mm-self").textContent, new RegExp("you · " + V.me.phrase));
+  assert.match(pg.$(".mm-empty").textContent, /No mail yet/);
+
+  // a peer on another node writes; this node's service.js receives it and tells the page
+  const peer = host({ node: FakeNode.node({ chain, seed: V.seeds.peer }), db: MiniSQL.create(), page: true });
+  await p(peer.engine.boot);
+  await p(peer.engine.sendMessage, V.me.publicId, { message: "hello MiniDapp", subject: "" });
+  chain.tip++;
+  const svc = host({ node: meNode, db: meDb });
+  await p(svc.engine.boot);
+  assert.equal(await done(svc.engine.tick), 1);
+  pg.fire({ event: "MDSCOMMS", data: { public: false, message: JSON.stringify({ mm: "changed", from: "service" }) } });
+  assert.ok(await until(() => pg.$(".mm-row.mm-unread")), "an unread row appears");
+  const row = pg.$(".mm-row.mm-unread");
+  assert.equal(row.querySelector(".mm-nm").textContent, V.peer.phrase, "an unnamed sender shows as their six words");
+  assert.match(row.querySelector(".mm-snip").textContent, /hello MiniDapp/);
+  assert.equal(row.dataset.peer, V.peer.publicId, "the row carries the whole key");
+
+  row.click();
+  assert.ok(await until(() => pg.$(".mm-bub") && /hello MiniDapp/.test(pg.$(".mm-bub").textContent)), "thread opened");
+  pg.$("#mmReply").value = "reply from the page";
+  pg.$("#mmSend").click();
+  assert.ok(await until(() => chain.mail.length === 2), "the reply reached the chain");
+  assert.ok(await until(() => [...pg.$$(".mm-bub")].some((b) => /reply from the page/.test(b.textContent))), "the reply is in the thread");
+  assert.match(meNode.log.find((c) => c.startsWith("send ")), / fromaddress:0x[0-9a-f]{64}$/);
+
+  // Your key: the key and the share string are shown and copied WHOLE
+  pg.w.MailPanel._open("key");
+  assert.ok(await until(() => pg.$("#mmShare") && pg.$("#mmShare").textContent.startsWith("0x")));
+  assert.equal(pg.$("#mmShare").textContent, V.me.publicId);
+  assert.ok(await until(() => pg.$("#mmQr img")), "QR drawn");
+  assert.equal(pg.$(".mm-idkey").textContent, V.me.phrase);
+
+  // Settings: the MiniDapp's own words over the desktop's, and its version
+  pg.w.MailPanel._open("settings");
+  assert.ok(await until(() => pg.$("#mmVer") && pg.$("#mmVer").textContent === "v" + JSON.parse(read("dapp.conf")).version));
+  assert.ok(pg.doc.body.textContent.includes("Minima Mail MiniDapp"));
+  assert.ok(!pg.doc.body.textContent.includes("minimaCore Desktop"));
+
+  // Check now asks the service (the only scanner)
+  pg.w.MailPanel._open("inbox");
+  assert.ok(await until(() => pg.$("#mmCheck")));
+  pg.$("#mmCheck").click();
+  assert.ok(await until(() => pg.sent.some((m) => m.mm === "scan" && m.from === "page")));
+  pg.dom.window.close();
+});

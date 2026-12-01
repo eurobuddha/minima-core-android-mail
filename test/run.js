@@ -1,33 +1,280 @@
 /*
- * run.js (scaffold): the vendored service-side chain, loaded in service.js's own order into a Rhino-like vm context
- * (no require, Buffer, TextEncoder, crypto or timers), checked against the DESKTOP's libsodium vectors.
+ * run.js: Minima Mail's offline tests (node --test test/run.js). Everything runs the production files inside a
+ * Rhino-like vm context (test/harness.js) against a scripted node and an H2 stand-in. Interop is checked against
+ * vectors made by the DESKTOP's own libsodium code (test/vectors.json, scripts/gen-vectors.cjs). Dummy seeds only.
  */
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
-const ROOT = path.resolve(__dirname, "..");
-const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-const V = JSON.parse(read("test/vectors.json"));
+const fs = require("node:fs"), path = require("node:path");
+const { ROOT, read, MiniSQL, FakeNode, host, p, done, vectors: V } = require("./harness");
 
-function context() {
-  const sandbox = { Uint8Array, Uint32Array, Int32Array, Float64Array, ArrayBuffer, DataView, Array, Object, Math, Date, JSON, Error, TypeError, RangeError,
-    parseInt, parseFloat, isNaN, isFinite, String, Number, Boolean, Symbol, Map, Set, BigInt, Function, RegExp, MDS: { init() {}, log() {}, load() {} } };
-  sandbox.globalThis = sandbox;
-  const ctx = vm.createContext(sandbox);
-  for (const m of read("service.js").matchAll(/MDS\.load\('([^']+)'\)/g)) vm.runInContext(read(m[1]), ctx, { filename: m[1] });
-  return ctx;
+const SEED_ME = V.seeds.me, SEED_PEER = V.seeds.peer;
+function boot(h) { return p(h.engine.boot); }
+function pair(extra) {
+  const chain = FakeNode.chain();
+  const me = FakeNode.node(Object.assign({ chain, seed: SEED_ME }, extra || {}));
+  const db = MiniSQL.create();
+  return { chain, me, db, svc: host({ node: me, db }), page: host({ node: me, db, page: true }) };
 }
+const blobOf = (name) => V.sealed.find((s) => s.name === name);
+function coin(chain, blob, created) {
+  chain.mail.push({ coinid: "0x" + (9000 + chain.mail.length).toString(16).padStart(64, "0"), address: "0x434841494E4D41494C", amount: "0.000000001",
+    tokenid: "0x00", created: String(created || chain.tip), state: [{ port: 99, type: 1, data: "0x" + blob }] });
+}
+
+// ---------------------------------------------------------------- version and the vendored strings
 test("lib/version.js is dapp.conf's version", () => {
-  assert.equal(vm.runInContext("MM.VERSION", context()), JSON.parse(read("dapp.conf")).version);
+  const conf = JSON.parse(read("dapp.conf"));
+  const h = host({ node: FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME }), db: MiniSQL.create() });
+  assert.equal(h.MM.VERSION, conf.version);
 });
-test("the vendored chain derives the desktop identity and opens every desktop-sealed vector", () => {
-  const ctx = context(), AX = vm.runInContext("AX", ctx);
-  const me = AX.identity.fromSeed(V.seeds.me, "minima-comms"), peer = AX.identity.fromSeed(V.seeds.peer, "minima-comms");
-  assert.equal(me.publicId(), V.me.publicId);
-  assert.equal(peer.publicId(), V.peer.publicId);
-  for (const s of V.sealed) {
-    const o = AX.identity.openValid(s.to === "me" ? me : peer, s.blob);
-    assert.ok(o, s.name);
-    assert.equal(AX.hex.utf8Decode(o.plaintext), s.wire);
+test("every English override in lib/strings.js still names a sentence of the vendored panel", () => {
+  const src = read("lib/strings.js"), panel = read("vendor/desktop/mail.js");
+  const keys = [...src.matchAll(/^\s*(['"])(.+?)\1:/gm)].map((m) => m[2]);
+  assert.ok(keys.length >= 5);
+  for (const k of keys) assert.ok(panel.includes(k), "missing in vendor/desktop/mail.js: " + k.slice(0, 60));
+});
+
+// ---------------------------------------------------------------- crypto interop with the desktop (libsodium)
+test("the seed-derived identity, six words and link equal the desktop's", async () => {
+  const { svc } = pair();
+  const id = await boot(svc);
+  assert.equal(id.publicId, V.me.publicId);
+  assert.equal(id.words, V.me.phrase);
+  assert.equal(id.link, V.me.link);
+});
+test("desktop-sealed blobs open (text, subject, photo at the renderer cap); one for someone else does not", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  const heard = [];
+  svc.engine.on("incoming", (ev) => heard.push(ev));
+  for (const s of V.sealed) coin(chain, s.blob);
+  chain.tip += 1;
+  const fresh = await done(svc.engine.scan);
+  assert.equal(fresh, 3, "text + subject + image; notme and the payaddr control coin are not mail");
+  const all = svc.store.all();
+  for (const name of ["text", "subject", "image"]) {
+    const w = JSON.parse(blobOf(name).wire), m = all.find((x) => x.randomid === w.randomid);
+    assert.ok(m, name);
+    assert.equal(m.message, w.message); assert.equal(m.subject, w.subject); assert.equal(m.type, w.type);
+    if (name === "image") assert.equal(m.image.length, 14000);
   }
+  assert.ok(!all.some((x) => x.randomid === JSON.parse(blobOf("notme").wire).randomid));
+  assert.equal(svc.store.metaGet("pa:" + V.peer.publicId), "0x" + "ab".repeat(32), "the pay address is learned from the signed messages");
+  assert.equal(heard.length, 1); assert.equal(heard[0].count, 3); assert.equal(heard[0].name, "Peer");
+});
+test("thread keys, scan depths, payaddr learning and the stored row match the desktop's own functions", () => {
+  const h = host({ node: FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME }), db: MiniSQL.create() });
+  const E = h.MM.engine;
+  for (const t of V.threadKeys) assert.equal(E.threadKey(t.a, t.b, t.subject), t.hashref);
+  for (const [tip, prev, d] of V.depthForGap) assert.equal(E.depthForGap(tip, prev), d);
+  for (const [f, t] of V.nextFloorTarget) assert.equal(E.nextFloorTarget(f), t);
+  for (const [cur, known, c, hist, want] of V.learnPayaddr) assert.equal(E.learnPayaddr(cur, known, c, hist), want);
+  for (const k of Object.keys(V.limits)) assert.equal(E.limits[k], V.limits[k], k);
+  const lo = E.localOf({ from: V.peer.publicId, to: V.me.publicId, subject: "S", message: "m", randomid: "r1", date: 1767225600000,
+    type: "text", payaddr: "Mx" + "A".repeat(40), fromname: "N", amount: 5, nested: { x: 1 } });
+  assert.deepEqual(JSON.parse(JSON.stringify(lo)), V.localOf);
+});
+test("the desktop opens what this MiniDapp seals (when the donor worktree is on disk)", async (t) => {
+  const donor = process.env.DESKTOP_DONOR || path.join(require("node:os").homedir(), "Projects/minima/_worktrees/pd-atomix-0.20.06");
+  if (!fs.existsSync(path.join(donor, "node_modules/libsodium-wrappers"))) return t.skip("donor not on disk");
+  const mc = require(path.join(donor, "main/mailcrypto.js"));
+  const chain = FakeNode.chain(), db = MiniSQL.create();
+  const peer = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db });
+  await boot(peer);
+  const r = await p(peer.engine.sendMessage, V.me.publicId, { message: "from the MiniDapp", subject: "Hi" });
+  const blob = chain.mail[0].state[0].data.slice(2);
+  const meDesk = await mc.deriveIdentity(SEED_ME);
+  const o = await mc.open(meDesk, blob);
+  assert.ok(o && o.valid);
+  assert.equal(o.fromPublicId, V.peer.publicId);
+  const w = JSON.parse(Buffer.from(o.plaintext).toString("utf8"));
+  assert.equal(w.message, "from the MiniDapp"); assert.equal(w.subject, "Hi"); assert.equal(w.to, V.me.publicId); assert.equal(w.randomid, r.randomid);
+  assert.deepEqual(Object.keys(w), ["from", "fromname", "to", "subject", "message", "randomid", "date", "type", "payaddr"], "the desktop's wire field order");
+});
+
+// ---------------------------------------------------------------- boot gates and the seed
+test("READ trust stops at a clear WRITE-permission error, a locked wallet at an unlock error", async () => {
+  const a = pair({ writemode: false });
+  await assert.rejects(boot(a.svc), (e) => e.code === "permission" && /WRITE permission/.test(e.message));
+  const b = pair({ locked: true });
+  await assert.rejects(boot(b.svc), (e) => e.code === "locked");
+});
+test("the seed and phrase never reach SQL, a log, a notification or a comms message", async () => {
+  const { svc, page, db, chain } = pair();
+  await boot(svc); await boot(page);
+  coin(chain, blobOf("text").blob); chain.tip++;
+  await done(svc.engine.scan);
+  await p(page.engine.sendMessage, V.peer.publicId, { message: "x" });
+  const seedHex = SEED_ME.slice(2).toLowerCase();
+  const everything = [db.log.join("\n"), svc.logs.join("\n"), page.logs.join("\n"), svc.notes.join("\n"), page.comms.join("\n")].join("\n").toLowerCase();
+  assert.ok(!everything.includes(seedHex), "seed found");
+  assert.ok(!everything.includes("dummy phrase"), "phrase found");
+  // and nothing peer- or user-written reaches SQL as text: every literal is hex or a fixed token
+  for (const q of db.log) for (const m of q.matchAll(/'([^']*)'/g)) assert.match(m[1], /^[0-9A-Za-z:_.\-]*$/, q.slice(0, 80));
+});
+
+// ---------------------------------------------------------------- sending
+test("a message is pinned to the smallest signable covering coin, posted to CHAINMAIL at 0.000000001, and marked sent", async () => {
+  const { page, me, chain } = pair();
+  await boot(page);
+  const local = await p(page.engine.sendMessage, V.peer.publicId, { message: "hello", subject: "" });
+  const send = me.log.find((c) => c.startsWith("send "));
+  assert.match(send, /^send amount:0\.000000001 address:0x434841494E4D41494C tokenid:0x00 state:\{"99":"0x[0-9a-f]+"\} fromaddress:0xa2a2/);
+  assert.equal(chain.mail.length, 1);
+  assert.equal(local.status, "sent");
+  assert.equal(page.engine.outbox().length, 0);
+  assert.equal(page.engine.sent().length, 1);
+  assert.equal(page.engine.sent()[0].sentblock, chain.tip);
+});
+test("pending:true (READ trust) is never success: the message is failed, nothing reached the chain", async () => {
+  const { page, me, chain } = pair();
+  await boot(page);
+  me.writemode = false;
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "pending");
+  assert.equal(chain.mail.length, 0);
+  assert.equal(page.engine.outbox()[0].status, "failed");
+});
+test("a refused send is failed in the Outbox; an oversized blob is refused before anything is posted", async () => {
+  const { page, me, chain } = pair();
+  await boot(page);
+  me.failSend = "Insufficient funds";
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), /Insufficient funds/);
+  assert.equal(page.engine.outbox()[0].status, "failed");
+  me.failSend = null;
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "", type: "image", image: "A".repeat(30000) }), /too large/);
+  assert.equal(chain.mail.length, 0);
+  assert.equal(page.engine.outbox().length, 1, "the oversized one never became a row");
+});
+test("the cross-context lease: the service gives up while the page holds it; the page waits it out", async () => {
+  const { page, svc } = pair();
+  await boot(page); await boot(svc);
+  const won = await done(page.store.leaseAcquire, "aaaa");
+  assert.equal(won, true);
+  await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "busy");
+  setTimeout(() => page.store.leaseRelease("aaaa"), 20);
+  const r = await p(page.engine.sendMessage, V.peer.publicId, { message: "y" });
+  assert.equal(r.status, "sent");
+});
+
+// ---------------------------------------------------------------- two identities, one chain, two contexts
+test("round trip: the page of one node sends, the service of another receives, its page sees it", async () => {
+  const chain = FakeNode.chain();
+  const peerDb = MiniSQL.create(), meDb = MiniSQL.create();
+  const peerNode = FakeNode.node({ chain, seed: SEED_PEER }), meNode = FakeNode.node({ chain, seed: SEED_ME });
+  const peerPage = host({ node: peerNode, db: peerDb, page: true }), meSvc = host({ node: meNode, db: meDb }), mePage = host({ node: meNode, db: meDb, page: true });
+  await boot(peerPage); await boot(meSvc); await boot(mePage);
+  await p(peerPage.engine.sendMessage, V.me.publicId, { message: "round trip", subject: "Topic" });
+  chain.tip++;
+  assert.equal(await done(meSvc.engine.tick), 1);
+  await done(mePage.store.refresh);
+  const th = mePage.engine.threads();
+  assert.equal(th.length, 1);
+  assert.equal(th[0].other, V.peer.publicId); assert.equal(th[0].words, V.peer.phrase); assert.equal(th[0].subject, "Topic"); assert.equal(th[0].unread, 1);
+  const msgs = mePage.engine.thread(th[0].hashref);
+  assert.equal(msgs[0].message, "round trip");
+  assert.equal(mePage.engine.threads()[0].unread, 0, "opening the thread reads it");
+  // the sender's Sent row confirms once the receiving tick has passed its block
+  chain.tip++;
+  const peerSvc = host({ node: peerNode, db: peerDb });
+  await boot(peerSvc);
+  await done(peerSvc.engine.tick);
+  await done(peerPage.store.refresh);
+  assert.equal(peerPage.engine.sent()[0].status, "confirmed");
+});
+test("a reply lands in the same thread on both sides (subject-aware thread key)", async () => {
+  const chain = FakeNode.chain();
+  const a = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  const b = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create() });
+  await boot(a); await boot(b);
+  const sent = await p(a.engine.sendMessage, V.me.publicId, { message: "q", subject: "S1" });
+  chain.tip++; await done(b.engine.tick);
+  const back = await p(b.engine.sendMessage, V.peer.publicId, { message: "a", subject: "S1" });
+  assert.equal(back.hashref, sent.hashref);
+});
+
+// ---------------------------------------------------------------- the store
+test("store: dedupe, refresh across contexts, deleteFailed rules, conditional status", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const a = host({ node, db }), b = host({ node, db });
+  await done(a.store.init); await done(b.store.init);
+  const row = (rid, extra) => Object.assign({ hashref: "ab".repeat(32), randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false,
+    read: true, date: 5, status: "failed", sentblock: 0, type: "text", message: "it's \"quoted\" ' text" }, extra || {});
+  assert.equal(a.store.addMessage(row("r1")), true);
+  assert.equal(a.store.addMessage(row("r1")), false, "same hashref|randomid");
+  a.store.addMessage(row("r2", { type: "payment" }));
+  a.store.addMessage(row("r3", { incoming: true, status: "received" }));
+  a.store.addMessage(row("r4", { status: "sent" }));
+  await done(b.store.refresh);
+  assert.equal(b.store.all().length, 4);
+  assert.equal(b.store.getMessage("ab".repeat(32), "r1").message, "it's \"quoted\" ' text");
+  assert.equal(b.store.deleteFailed("ab".repeat(32), "r2"), false, "never a payment");
+  assert.equal(b.store.deleteFailed("ab".repeat(32), "r3"), false, "never an incoming one");
+  assert.equal(b.store.deleteFailed("ab".repeat(32), "r4"), false, "never one that reached the chain");
+  assert.equal(b.store.deleteFailed("ab".repeat(32), "r1"), true);
+  await done(a.store.refresh);
+  assert.equal(a.store.all().length, 3);
+  // a status write conditioned on the old status does nothing when another context already moved it
+  b.store.setStatus("ab".repeat(32), "r4", { status: "confirmed" });
+  a.store.setStatus("ab".repeat(32), "r4", { status: "failed" }, "posting");
+  await done(a.store.refresh);
+  assert.equal(a.store.getMessage("ab".repeat(32), "r4").status, "confirmed");
+  assert.equal(await done(a.store.freshStatus, "ab".repeat(32), "r4"), "confirmed");
+});
+test("store: a write made while a refresh is in flight is not undone by it (asynchronous SQL, as in the page)", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const a = host({ node, db, async: true });
+  await done(a.store.init);
+  const r = new Promise((res) => a.store.refresh(res));
+  a.store.addMessage({ hashref: "cd".repeat(32), randomid: "z", frompublickey: "x", topublickey: "y", incoming: true, read: false, date: 1, status: "received", sentblock: 0, type: "text" });
+  await r;
+  assert.ok(a.store.getMessage("cd".repeat(32), "z"));
+  await done(a.store.refresh);
+  assert.ok(a.store.getMessage("cd".repeat(32), "z"));
+});
+
+// ---------------------------------------------------------------- history
+test("a gap left by a shut app is closed by the backfill; Fetch older mail walks further; a refused depth halves", async () => {
+  const { svc, me, chain } = pair();
+  await boot(svc);
+  chain.tip = 10000;
+  coin(chain, blobOf("text").blob, 9990);
+  await done(svc.engine.tick);
+  assert.equal(svc.store.metaGet("scanned_tip_block"), 10000);
+  coin(chain, blobOf("subject").blob, 11000);       // arrived while the app was shut, below the next live window
+  coin(chain, blobOf("image").blob, 8000);          // long before this install's first scan
+  chain.tip = 13000;
+  await done(svc.engine.tick);                      // live pass (1024 blocks) + one backfill step that closes the hole
+  assert.ok(svc.store.all().some((m) => m.subject === "Lunch"), "the message in the gap was recovered");
+  assert.ok(!svc.store.all().some((m) => m.type === "image"), "older history waits for Fetch older mail");
+  svc.engine.startBackfill();
+  for (let i = 0; i < 20 && svc.engine.backfillStatus().active; i++) await done(svc.engine.tick);
+  assert.ok(svc.store.all().some((m) => m.type === "image"), "the sweep reached block 8000");
+  assert.equal(svc.engine.backfillStatus().done, true);
+  me.refuseDepthOver = 20;                          // a node that refuses the window: the pass halves and says so
+  chain.tip = 13100;
+  await done(svc.engine.tick);
+  assert.ok(svc.logs.some((l) => /coins depth:108 refused — served 13/.test(l)), svc.logs.join("|"));
+  assert.equal(svc.engine.status().scannedTip, 13100);
+});
+test("a page that died mid-send leaves no message stuck in Posting: after 10 minutes it is failed (Retry offered)", async () => {
+  const { page } = pair();
+  await boot(page);
+  page.store.addMessage({ hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "old", frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: Date.now() - 11 * 60 * 1000, status: "posting", sentblock: 1, type: "text", message: "m" });
+  page.store.addMessage({ hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "pay", frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: Date.now() - 11 * 60 * 1000, status: "posting", sentblock: 1, type: "payment", message: "" });
+  assert.equal(page.engine.failStalePosting(), 1);
+  assert.equal(page.store.getMessage(page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "pay").status, "posting", "never a payment");
+});
+test("resolveDetail: a contact link or a whole key resolves; known six words resolve; unknown words say so", async () => {
+  const { page } = pair();
+  await boot(page);
+  assert.equal((await p(page.engine.resolveDetail, V.peer.link)).key, V.peer.publicId);
+  assert.equal((await p(page.engine.resolveDetail, V.peer.publicId.toUpperCase().replace("0X", "0x"))).key, V.peer.publicId);
+  assert.equal((await p(page.engine.resolveDetail, V.peer.publicId + "|Mx123")).key, V.peer.publicId);
+  await assert.rejects(p(page.engine.resolveDetail, V.peer.phrase), /No published address/);
+  await p(page.engine.sendMessage, V.peer.publicId, { message: "x" });
+  const d = await p(page.engine.resolveDetail, V.peer.phrase.split("-").join(" "));
+  assert.equal(d.key, V.peer.publicId); assert.equal(d.via, "sent");
 });
