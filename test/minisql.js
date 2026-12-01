@@ -29,7 +29,7 @@
           out.push({ t: 'str', v: v }); i = j + 1; continue;
         }
         if (c === '`') { var e = s.indexOf('`', i + 1); out.push({ t: 'id', v: s.substring(i + 1, e).toUpperCase() }); i = e + 1; continue; }
-        if ((m = /^(<=|>=|<>|!=|[(),=<>*])/.exec(s.substring(i)))) { out.push({ t: 'op', v: m[1] }); i += m[1].length; continue; }
+        if ((m = /^(<=|>=|<>|!=|[(),=<>*+])/.exec(s.substring(i)))) { out.push({ t: 'op', v: m[1] }); i += m[1].length; continue; }
         if ((m = /^-?[0-9]+/.exec(s.substring(i)))) { out.push({ t: 'num', v: Number(m[0]) }); i += m[0].length; continue; }
         if ((m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(s.substring(i)))) { out.push({ t: 'word', v: m[0].toUpperCase() }); i += m[0].length; continue; }
         throw new Error('bad character ' + c);
@@ -109,11 +109,20 @@
       if (verb === 'UPDATE') {
         tb = table(name()); take('SET');
         var sets = [];
-        for (;;) { var c = name(); take('='); sets.push([c, value()]); if (peek(',')) { take(','); continue; } break; }
+        for (;;) {
+          var c = name(); take('=');
+          if (peek() && peek().t === 'id') { var src = name(); take('+'); var add = value(); sets.push([c, { add: add, src: src }]); }   // `n`=`n`+1
+          else sets.push([c, value()]);
+          if (peek(',')) { take(','); continue; } break;
+        }
         w = where();
         tb.rows.forEach(function (r) {
           if (!w(r)) return;
-          sets.forEach(function (s) { var def = tb.cols.filter(function (x) { return x.n === s[0]; })[0]; if (!def) throw new Error('Column "' + s[0] + '" not found'); r[s[0]] = s[1] === null ? null : (def.num ? Number(s[1]) : String(s[1])); });
+          sets.forEach(function (s) {
+            var def = tb.cols.filter(function (x) { return x.n === s[0]; })[0]; if (!def) throw new Error('Column "' + s[0] + '" not found');
+            var v = s[1] && typeof s[1] === 'object' ? Number(r[s[1].src]) + Number(s[1].add) : s[1];
+            r[s[0]] = v === null ? null : (def.num ? Number(v) : String(v));
+          });
           n++;
         });
         return { status: true, results: false };

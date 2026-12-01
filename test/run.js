@@ -225,17 +225,31 @@ test("store: dedupe, refresh across contexts, deleteFailed rules, conditional st
 });
 test("store: a write made while a refresh is in flight is not undone by it (asynchronous SQL, as in the page)", async () => {
   const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
-  const a = host({ node, db, async: true });
-  await done(a.store.init);
+  const a = host({ node, db, async: true }), other = host({ node, db });
+  await done(a.store.init); await done(other.store.init);
+  const row = (h, r) => ({ hashref: h.repeat(32), randomid: r, frompublickey: "x", topublickey: "y", incoming: true, read: false, date: 1, status: "received", sentblock: 0, type: "text" });
+  await p(other.store.addMessage, row("ee", "o"));          // another context changed mm_msg: this refresh re-reads it
   const r = new Promise((res) => a.store.refresh(res));
-  a.store.addMessage({ hashref: "cd".repeat(32), randomid: "z", frompublickey: "x", topublickey: "y", incoming: true, read: false, date: 1, status: "received", sentblock: 0, type: "text" });
-  await r;
-  assert.ok(a.store.getMessage("cd".repeat(32), "z"));
+  const w = p(a.store.addMessage, row("cd", "z"));           // stored while that read is in flight
+  await r; await w;
+  assert.ok(a.store.getMessage("cd".repeat(32), "z"), "kept");
+  assert.ok(a.store.getMessage("ee".repeat(32), "o"), "and the other context's row arrived");
   await done(a.store.refresh);
   assert.ok(a.store.getMessage("cd".repeat(32), "z"));
 });
-
-// ---------------------------------------------------------------- history
+test("store: a refresh re-reads only what ANOTHER context changed", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const a = host({ node, db }), b = host({ node, db });
+  await done(a.store.init); await done(b.store.init);
+  const reads = () => db.log.filter((q) => /^SELECT .* FROM `mm_(msg|meta|contact)`$/.test(q)).length;
+  a.store.metaSet("x", 1);
+  let before = reads(); await done(a.store.refresh);
+  assert.equal(reads(), before, "its own writes: nothing re-read");
+  b.store.metaSet("y", 2);
+  before = reads(); await done(a.store.refresh);
+  assert.equal(reads(), before + 1, "the other context's meta write: meta re-read, messages and contacts not");
+  assert.equal(a.store.metaGet("y"), 2);
+});
 test("a gap left by a shut app is closed by the backfill; Fetch older mail walks further; a refused depth halves", async () => {
   const { svc, me, chain } = pair();
   await boot(svc);
@@ -578,6 +592,42 @@ test("I4 / I8: the sender id is compared as written (the desktop's verdicts); an
   coin(chain, h.AX.identity.seal(peerId, V.me.publicId, h.AX.hex.utf8(wire)));
   chain.tip++; await done(svc.engine.tick);
   assert.ok(!svc.store.all().some((m) => m.message === "odd id"));
+});
+
+// ---------------------------------------------------------------- bounded storage (audit W3 / S6)
+test("eviction: unsolicited threads go before threads the owner wrote in, oldest by arrival; a future date is not believed", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const h = host({ node, db, limits: { maxMessages: 4 } });
+  await done(h.store.init);
+  const row = (hh, rid, extra) => Object.assign({ hashref: hh.repeat(32), randomid: rid, frompublickey: "p", topublickey: "me", incoming: true, read: false, date: 1, status: "received", sentblock: 0, type: "text", message: "m" }, extra || {});
+  await p(h.store.addMessage, row("aa", "mine-out", { incoming: false, frompublickey: "me", topublickey: "p", status: "sent" }));   // the owner wrote here
+  await p(h.store.addMessage, row("aa", "mine-in"));
+  await p(h.store.addMessage, row("bb", "junk1", { date: 9e15 }));                     // a "future" date chosen by a sender
+  await p(h.store.addMessage, row("bb", "junk2", { date: 9e15 }));
+  await p(h.store.addMessage, row("cc", "new"));
+  const left = h.store.all().map((m) => m.randomid).sort();
+  assert.deepEqual(left, ["junk2", "mine-in", "mine-out", "new"], "the oldest unsolicited arrival went first, whatever its date");
+  // the engine shows a future-dated message at its arrival time
+  const { svc, chain } = pair();
+  await boot(svc);
+  const peerId = svc.AX.identity.fromSeed(SEED_PEER, "minima-comms");
+  const wire = JSON.stringify({ from: V.peer.publicId, fromname: "", to: V.me.publicId, subject: "", message: "from the future", randomid: "c3".repeat(32), date: 9e15, type: "text", payaddr: "" });
+  coin(chain, svc.AX.identity.seal(peerId, V.me.publicId, svc.AX.hex.utf8(wire)));
+  chain.tip++; await done(svc.engine.tick);
+  const m = svc.store.all().find((x) => x.message === "from the future");
+  assert.ok(m.date <= Date.now() && m.claimeddate > Date.now(), "shown at arrival, the claim kept");
+});
+test("pay addresses learned from mail are bounded; contacts' and correspondents' are kept", async () => {
+  const { svc } = pair();
+  await boot(svc);
+  for (let i = 0; i < 250; i++) { svc.store.metaSet("pa:0x" + String(i).padStart(128, "0"), "Mx" + "A".repeat(50)); svc.store.metaSet("pab:0x" + String(i).padStart(128, "0"), i); }
+  svc.store.addContact("0x" + "0".repeat(128), "kept");
+  svc.store.metaSet("pa:0x" + "0".repeat(128), "Mx" + "B".repeat(50)); svc.store.metaSet("pab:0x" + "0".repeat(128), -1);
+  await done(svc.engine.tick);
+  const pas = svc.store.metaKeys("pa:");
+  assert.equal(pas.length, 201, "200 newest + the contact");
+  assert.ok(pas.includes("pa:0x" + "0".repeat(128)));
+  assert.ok(pas.includes("pa:0x" + String(249).padStart(128, "0")) && !pas.includes("pa:0x" + String(10).padStart(128, "0")));
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels

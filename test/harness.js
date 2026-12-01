@@ -41,7 +41,7 @@ function host(o) {
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
   for (const f of LOADS) vm.runInContext(read(f), ctx, { filename: f });
-  const store = vm.runInContext("MM.store", ctx).create((q, cb) => MDS.sql(q, cb), (t) => push(out.logs, t));
+  const store = vm.runInContext("MM.store", ctx).create((q, cb) => MDS.sql(q, cb), (t) => push(out.logs, t), o.limits);
   const engine = vm.runInContext("MM.engine", ctx).create({ cmd: vm.runInContext("AX.mds.cmd", ctx), store, host: o.page ? "page" : "service",
     log: (t) => push(out.logs, t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined });
   return Object.assign(out, { ctx, MDS, store, engine, MM: vm.runInContext("MM", ctx), AX: vm.runInContext("AX", ctx) });
