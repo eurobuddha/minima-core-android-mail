@@ -1495,6 +1495,21 @@ test("W4b: a page closed with its send still outstanding keeps the signing mark 
   await p(reload.engine.decidePayment, m.hashref, m.randomid, false);
 });
 
+test("W1: a check-off from a stale view never overwrites a 'paid' another context just wrote (poc B)", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), other = host({ node, db, page: true });
+  await boot(page); await boot(other);
+  const H = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), old = Date.now() - 20 * 60000, rid = "7c".repeat(32);
+  await p(page.store.addMessage, { hashref: H, randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true, date: old,
+    status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00", tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "unknown", postingSince: old, message: "" });
+  await done(other.store.refresh);
+  await new Promise((r) => other.store.setStatus(H, rid, { ps: "paid", txpowid: "0x" + "ee".repeat(32) }, null, r));
+  await assert.rejects(p(page.engine.decidePayment, H, rid, false), (e) => e.code === "not-unknown");
+  await done(other.store.refresh);
+  assert.equal(other.store.getMessage(H, rid).ps, "paid");
+  assert.equal(page.store.metaGet("paychecked:" + rid), undefined, "nothing recorded when it did not apply");
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
