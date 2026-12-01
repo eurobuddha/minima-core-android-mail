@@ -955,6 +955,24 @@ test("the pay-address handshake: a live request is answered once per peer per 10
   assert.equal(t.chain.mail.length - before, 23, "24 in the hour, one already used");
 });
 
+test("W2 regression: a coin is hashed once ever; re-listing the window on later blocks costs no hashing", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  let hashes = 0; const real = svc.AX.sodium.sha256Bytes;
+  svc.AX.sodium.sha256Bytes = function (u) { if (u.length > 1000) hashes++; return real.apply(null, arguments); };
+  const opens = countOpens(svc);
+  const foreign = blobOf("notme").blob;
+  chain.tip = 2000;
+  for (let i = 0; i < 30; i++) coin(chain, foreign);
+  await done(svc.engine.tick);
+  const first = hashes;
+  assert.equal(opens(), 1, "one decryption for 30 coins of one blob");
+  assert.ok(first <= 30, "each coin hashed at most once: " + first);
+  for (let b = 0; b < 4; b++) { chain.tip++; await done(svc.engine.tick); }
+  assert.equal(hashes, first, "nothing hashed again on the next four blocks");
+  assert.equal(opens(), 1);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");

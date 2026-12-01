@@ -104,6 +104,19 @@ while (stored() < base + FLOOD.length && ticks < FLOOD.length + 10) {
 check(stored() === base + FLOOD.length, 'a flood of ' + FLOOD.length + ' messages in one block: all ' + (stored() - base) + ' stored over ' + ticks + ' tick(s), '
     + Math.round((java.lang.System.currentTimeMillis() - t0) / 1000) + ' s, no error');
 
+// 4b. audit W2 regression (relist.js): 30 coins carrying ONE 46 KB foreign blob cost their hashing once, not every block
+var peerId = AX.identity.fromSeed(V.seeds.peer, 'minima-comms');
+var bigForeign = AX.identity.seal(peerId, V.peer.publicId, AX.hex.utf8(new Array(23001).join('x')));
+for (i = 0; i < 30; i++) CH.mail.push(mailCoin(bigForeign, 5000 + i));
+var tickMs = [];
+for (var b = 0; b < 5; b++) {
+    CH.tip++;
+    var tb = java.lang.System.currentTimeMillis();
+    onServiceThread('relist tick ' + b, function () { MAIN({ event: 'NEWBLOCK', data: {} }); });
+    tickMs.push(java.lang.System.currentTimeMillis() - tb);
+}
+check(tickMs.slice(1).every(function (t) { return t < 1500; }), 'one foreign blob in 30 coins: paid once (' + tickMs[0] + ' ms), later blocks ' + tickMs.slice(1).join(' / ') + ' ms');
+
 // 5. the page's scan request, a round trip, the beacon
 COMMS.length = 0;
 onServiceThread('the page asks for a scan', function () { MAIN({ event: 'MDSCOMMS', data: { public: false, message: JSON.stringify({ mm: 'scan', from: 'page' }) } }); });
