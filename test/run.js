@@ -844,7 +844,7 @@ test("I2 / I3: sendBlob takes only a sealed blob; the pin names only an address 
   await assert.rejects(p(page.engine.sendBlob, "abc"), (e) => e.code === "MM-E-BLOB");
   const bad = "0xa1 address:0x" + "be".repeat(32);
   me.walletCoins = [{ address: bad, amount: "5", tokenid: "0x00" }, { address: "0x" + "a2".repeat(32), amount: "1", tokenid: "0x00" }];
-  me.signable.push(bad);
+  me.signable.push(bad, "0x" + "a2".repeat(32));
   await p(page.engine.sendMessage, V.peer.publicId, { message: "x" });
   assert.match(me.log.filter((c) => c.startsWith("send ")).pop(), / fromaddress:0x(a2){32}$/);
 });
@@ -1280,6 +1280,47 @@ test("A3: 'not paid' is refused while the payment is still in flight; a checked-
   chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
   assert.equal(page.store.getMessage(open[0].hashref, open[0].randomid).ps, "paid");
   assert.equal(chain.mail.length, 1);
+});
+
+test("A4: the service resolves an intent only from OUR transaction, on chain, in its time window, and only when unambiguous", async () => {
+  const PA = "0x" + "cf".repeat(32);
+  const mk = async (extra) => {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    const page = host({ node, db, page: true }), svc = host({ node, db });
+    await boot(page); await boot(svc);
+    return { chain, node, db, page, svc };
+  };
+  const intent = async (h, rid, amount, t) => p(h.page.store.addMessage, { hashref: h.page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: rid,
+    frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true, date: t, status: "posting", sentblock: 0, type: "payment", amount,
+    tokenid: "0x00", tokenname: "Minima", paidto: PA, ps: "intent", postingSince: t, message: "" });
+  const tx = (h, id, amount, at, ours, block) => {
+    h.chain.txpows[id] = { block: block == null ? h.chain.tip - 2 : block, inputs: [{ address: ours ? h.node.mine[0] : "0x" + "44".repeat(32) }], outputs: [{ address: PA, tokenid: "0x00", amount }] };
+    h.chain.payments.push({ txpowid: id, address: PA, amount, tokenid: "0x00", command: "x", at });
+  };
+  const ps = async (h, rid) => { await done(h.page.store.refresh); return h.page.store.getMessage(h.page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), rid).ps; };
+  const now = Date.now();
+  // T1 (adv2): a FOREIGN transaction paying that address that amount
+  let h = await mk(); await intent(h, "71".repeat(32), "9", now - 60000); tx(h, "0x" + "f0".repeat(32), "9", now - 30000, false);
+  h.chain.tip++; await done(h.svc.engine.tick);
+  assert.equal(await ps(h, "71".repeat(32)), "intent", "a transaction without an input of ours is never ours"); assert.equal(h.chain.mail.length, 0);
+  // our own transaction, but outside the time window (long after the intent)
+  h = await mk(); await intent(h, "72".repeat(32), "9", now - 3 * 3600000); tx(h, "0x" + "f1".repeat(32), "9", now, true);
+  h.chain.tip++; await done(h.svc.engine.tick);
+  assert.notEqual(await ps(h, "72".repeat(32)), "paid", "outside the window");
+  // ours, in the window, but not on chain yet: only once mined
+  h = await mk(); await intent(h, "73".repeat(32), "9", now - 60000); tx(h, "0x" + "f2".repeat(32), "9", now - 30000, true, h.chain.tip);
+  await done(h.svc.engine.tick);
+  assert.equal(await ps(h, "73".repeat(32)), "intent", "0 confirmations: not yet");
+  h.chain.tip++; await done(h.svc.engine.tick);
+  assert.equal(await ps(h, "73".repeat(32)), "paid"); assert.equal(h.chain.mail.length, 1, "one receipt");
+  // two open intents with the same address, amount and token: neither is decided
+  h = await mk(); await intent(h, "74".repeat(32), "9", now - 60000); await intent(h, "75".repeat(32), "9", now - 50000); tx(h, "0x" + "f3".repeat(32), "9", now - 30000, true);
+  h.chain.tip++; await done(h.svc.engine.tick);
+  assert.equal(await ps(h, "74".repeat(32)), "intent"); assert.equal(await ps(h, "75".repeat(32)), "intent");
+  // one intent, two candidate transactions: not decided
+  h = await mk(); await intent(h, "76".repeat(32), "9", now - 60000); tx(h, "0x" + "f4".repeat(32), "9", now - 30000, true); tx(h, "0x" + "f5".repeat(32), "9", now - 20000, true);
+  h.chain.tip++; await done(h.svc.engine.tick);
+  assert.equal(await ps(h, "76".repeat(32)), "intent"); assert.equal(h.chain.mail.length, 0);
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels

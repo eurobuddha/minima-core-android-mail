@@ -48,9 +48,14 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   - the long-term keys while the app runs.
 - **Payments.** A payment is recorded as an intent BEFORE the money moves.
   - If the node's answer is lost, it shows as "Payment outcome unknown". It is never retried and never deletable.
-  - The service resolves it to paid only when the node's own history shows the transaction. Only the owner, or the node's
-    own denial in the Pending list, can say "not paid".
-  - Send funds to the same peer first asks the owner to check.
+  - The service resolves it to paid only when the node's own history shows ONE transaction that pays exactly that
+    address, amount and token, spends at least one coin of this wallet, is on chain (1+ confirmation) and was made
+    within an hour of the attempt. Two open payments with the same address, amount and token, or two such
+    transactions, are never guessed: they stay unknown for the owner.
+  - Only the owner, or the node's own denial in the Pending list, can say "not paid". The owner can check off only a
+    payment whose outcome is unknown, never one still being sent or waiting in the Pending list. The record is kept
+    ("checked: paid" / "checked: not paid") and a later match still records it as paid and sends the one receipt.
+  - Send funds to a peer with an open payment first asks the owner to check (or to wait, while it is in flight).
   - Each correspondent is given one of the wallet's DEFAULT addresses: the ones a seed-phrase restore recreates
     (64 on a normal node, 32 under `-blockaskeyuses`, listed with `scripts`).
     - The least-used address is assigned, once and for good. Mail never creates a new key, because money sent to a

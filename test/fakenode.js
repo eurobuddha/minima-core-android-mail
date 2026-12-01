@@ -12,6 +12,8 @@
   /** node(opts): opts.chain (shared), opts.seed, opts.writemode (default true), opts.locked, opts.payaddr, opts.walletCoins. */
   function node(opts) {
     var ch = opts.chain, log = [];
+    // this wallet's own coin addresses: distinct per node, so two fake nodes never share an address
+    var own = function (b) { return '0x' + rep(b, 2) + String(opts.payaddr || opts.seed || rep('00', 32)).substring(2, 62); };
     var self = {
       log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0, pendingUids: {},
       mine: [opts.payaddr || ('0x' + rep('be', 32))],
@@ -20,11 +22,11 @@
       balances: [{ tokenid: '0x00', confirmed: '10', sendable: '5.5' },
         { tokenid: '0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90', confirmed: '100', sendable: '100', token: 'MxUSD', details: { decimals: 8 } }],
       walletCoins: opts.walletCoins || [
-        { coinid: '0x' + rep('c1', 32), address: '0x' + rep('a1', 32), amount: '5', tokenid: '0x00' },
-        { coinid: '0x' + rep('c2', 32), address: '0x' + rep('a2', 32), amount: '0.5', tokenid: '0x00' },
-        { coinid: '0x' + rep('c3', 32), address: '0x' + rep('d3', 32), amount: '0.000000001', tokenid: '0x00' }   // beacon-dust stand-in: not signable
+        { coinid: '0x' + rep('c1', 32), address: own('a1'), amount: '5', tokenid: '0x00' },
+        { coinid: '0x' + rep('c2', 32), address: own('a2'), amount: '0.5', tokenid: '0x00' },
+        { coinid: '0x' + rep('c3', 32), address: own('d3'), amount: '0.000000001', tokenid: '0x00' }   // beacon-dust stand-in: not signable
       ],
-      signable: opts.signable || ['0x' + rep('a1', 32), '0x' + rep('a2', 32)],
+      signable: opts.signable || [own('a1'), own('a2')],
       cmd: function (command, cb) { log.push(command); var r = answer(command); if (cb) cb(r); return r; }
     };
     self.mine = self.mine.concat(self.defaults);
@@ -58,14 +60,14 @@
       if (verb === 'block') return ok({ block: String(ch.tip) });
       if (verb === 'checkaddress') {
         if (!/^(0x[0-9A-Fa-f]{64}|Mx[0-9A-Za-z]{40,80})$/.test(param(c, 'address') || '')) return { status: false, pending: false, error: 'Invalid address' };
-        return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 });
+        return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 || self.walletCoins.some(function (w) { return w.address === param(c, 'address'); }) });
       }
       if (verb === 'scripts') {
         return ok(self.defaults.map(function (a) { return { address: a, miniaddress: 'Mx' + rep('D', 40), simple: true, default: true, track: true }; })
           .concat([{ address: '0x' + rep('99', 32), simple: false, default: false, track: true }, { address: '0x' + rep('98', 32), simple: true, default: false, track: true }]));
       }
       if (verb === 'balance') return ok(self.balances.map(function (b) { var o = JSON.parse(JSON.stringify(b)); if (param(c, 'tokendetails') !== 'true') delete o.details; return o; }));
-      if (verb === 'history') return ok({ txpows: ch.payments.map(function (p) { return { txpowid: p.txpowid, header: { timemilli: String(p.at) }, body: { txn: { outputs: ch.txpows[p.txpowid].outputs } } }; }) });
+      if (verb === 'history') return ok({ txpows: ch.payments.map(function (p) { return { txpowid: p.txpowid, header: { timemilli: String(p.at) }, body: { txn: { inputs: ch.txpows[p.txpowid].inputs || [], outputs: ch.txpows[p.txpowid].outputs } } }; }) });
       if (verb === 'txpow') {
         var t = ch.txpows[param(c, 'onchain') || param(c, 'txpowid')];
         if (param(c, 'onchain')) return ok(t ? { found: true, block: String(t.block || ch.tip), tip: String(ch.tip), confirmations: String(ch.tip - (t.block || ch.tip)) } : { found: false });
