@@ -17,7 +17,15 @@ public final class CommsTransport {
 
     public interface SendCb {
         void onSent();
-        void onFailed(String message);
+        /** @param uncertain true when the outcome is unknown (the node never replied in time, so the send may have
+         *  been posted); false for a definite failure (nothing was posted). */
+        void onFailed(String message, boolean uncertain);
+    }
+
+    /** A node error for a send is a definite "not sent" only when we KNOW the command never ran (the app isn't
+     *  enabled in Minima Core). Anything else — in practice the no-response timeout — is an unknown outcome. */
+    static boolean isUncertain(String nodeError) {
+        return !NodeApi.ERR_NOT_ENABLED.equals(nodeError);
     }
 
     public static void send(NodeApi node, CryptoProvider crypto, MailMessage m, SendCb cb) {
@@ -25,7 +33,7 @@ public final class CommsTransport {
         try {
             blob = crypto.seal(m.topublickey, m.toWire());
         } catch (Exception e) {
-            cb.onFailed("encrypt failed: " + e.getMessage());
+            cb.onFailed("encrypt failed: " + e.getMessage(), false);
             return;
         }
         sendBlob(node, blob, cb);
@@ -43,12 +51,12 @@ public final class CommsTransport {
                 @Override public void onResult(JSONObject j) {
                     // status:true = accepted; pending:true = queued via the pending app (node locked)
                     if (j.optBoolean("status", false) || j.optBoolean("pending", false)) cb.onSent();
-                    else cb.onFailed(j.optString("error", "the node rejected the send"));
+                    else cb.onFailed(j.optString("error", "the node rejected the send"), false);   // the node answered: a definite refusal
                 }
-                @Override public void onError(String message) { cb.onFailed(message); }
+                @Override public void onError(String message) { cb.onFailed(message, isUncertain(message)); }
             }));
         } catch (Exception e) {
-            cb.onFailed(e.getMessage());
+            cb.onFailed(e.getMessage(), false);   // thrown before the command was issued
         }
     }
 

@@ -20,6 +20,7 @@ public class MailMessage {
     public long date;
     public String status = "";    // outgoing only: "" / "sent" / "confirmed" — local
     public long sentblock = 0;    // chain block at send time, for the confirmed heuristic — local
+    public boolean uncertain = false; // outgoing + failed only: the send timed out, so it may have been posted — local
 
     // ---- v3: payments + address exchange ----
     public String type = "text";  // text | image | payment | payaddr-req | payaddr-reply

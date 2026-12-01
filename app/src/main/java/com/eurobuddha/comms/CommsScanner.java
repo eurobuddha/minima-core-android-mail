@@ -165,7 +165,7 @@ public final class CommsScanner {
         r.message = ""; r.randomid = MailText.randomId(); r.date = System.currentTimeMillis();
         CommsTransport.send(node, crypto, r, new CommsTransport.SendCb() {
             @Override public void onSent() {}
-            @Override public void onFailed(String m) {}
+            @Override public void onFailed(String m, boolean uncertain) {}
         });
     }
 

@@ -955,6 +955,9 @@ public class MainActivity extends AppCompatActivity {
         return col;
     }
 
+    /** Status for a failed send whose outcome is unknown (timeout / stale posting): it may have reached the chain. */
+    private static final String MAY_HAVE_BEEN_SENT = "May have been sent — check before retrying";
+
     /** The honest lifecycle line: ring "Posting…" → chain "On-chain · blk N" → check "Confirmed" / failed+Retry. */
     private View statusLine(final MailMessage m, boolean withRetry) {
         LinearLayout line = new LinearLayout(this);
@@ -965,7 +968,8 @@ public class MainActivity extends AppCompatActivity {
         if ("posting".equals(m.status)) {
             ic = R.drawable.ic_ring; tint = Design.ACCENT; label = "Posting to chain…"; labelColor = Design.ACCENT_TEXT;
         } else if ("failed".equals(m.status)) {
-            ic = R.drawable.ic_close; tint = Design.RED; label = "Failed — didn't reach the chain"; labelColor = Design.RED;
+            ic = R.drawable.ic_close; tint = Design.RED; labelColor = Design.RED;
+            label = m.uncertain ? MAY_HAVE_BEEN_SENT : "Failed — didn't reach the chain";
         } else if ("confirmed".equals(m.status)) {
             ic = R.drawable.ic_check; tint = Design.GREEN;
             label = "Confirmed" + (m.sentblock > 0 ? " · block " + String.format(java.util.Locale.ENGLISH, "%,d", m.sentblock) : "");
@@ -1002,7 +1006,7 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 dlp.setMargins(dp(6), 0, 0, 0);
                 del.setLayoutParams(dlp);
-                del.setOnClickListener(v -> confirmDeleteFailed(m.id));
+                del.setOnClickListener(v -> confirmDeleteFailed(m.id, m.uncertain));
                 line.addView(del);
             }
         }
@@ -1187,7 +1191,7 @@ public class MainActivity extends AppCompatActivity {
                 if (!r.m.incoming) {
                     int ic = 0; int tint = 0; String label = null; int labelColor = Design.DIM;
                     if ("posting".equals(r.m.status)) { ic = R.drawable.ic_ring; tint = Design.ACCENT; label = "Posting to chain…"; labelColor = Design.ACCENT_TEXT; }
-                    else if ("failed".equals(r.m.status)) { ic = R.drawable.ic_close; tint = Design.RED; label = "Failed — retry from Outbox"; labelColor = Design.RED; }
+                    else if ("failed".equals(r.m.status)) { ic = R.drawable.ic_close; tint = Design.RED; label = r.m.uncertain ? MAY_HAVE_BEEN_SENT : "Failed — retry from Outbox"; labelColor = Design.RED; }
                     else if ("confirmed".equals(r.m.status)) { ic = R.drawable.ic_check; tint = Design.GREEN; label = "Confirmed"; }
                     else if ("sent".equals(r.m.status)) {
                         ic = R.drawable.ic_chain; tint = Design.DIM;
@@ -1840,11 +1844,11 @@ public class MainActivity extends AppCompatActivity {
                     ui.post(() -> { reloadConversation(m.hashref); refreshFolderIfVisible(); });
                 });
             }
-            @Override public void onFailed(String err) {
+            @Override public void onFailed(String err, boolean uncertain) {
                 io.execute(() -> {
-                    db.setStatus(m.id, "failed");
+                    db.markFailed(m.id, uncertain);
                     ui.post(() -> {
-                        toast("Send failed: " + err + " — kept in Outbox.");
+                        toast((uncertain ? "Send may have failed: " : "Send failed: ") + err + " — kept in Outbox.");
                         reloadConversation(m.hashref); refreshFolderIfVisible();
                     });
                 });
@@ -1853,9 +1857,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Outbox "Delete" on a failed message: confirm, then delete in the data layer (which refuses anything but outgoing+failed+non-payment). */
-    private void confirmDeleteFailed(final long id) {
+    private void confirmDeleteFailed(final long id, final boolean uncertain) {
         new AlertDialog.Builder(this).setTitle("Delete this message?")
-                .setMessage("It never reached the chain. It is removed from this phone and cannot be undone.")
+                .setMessage((uncertain ? "It may have been sent." : "It never reached the chain.")
+                        + " It is removed from this phone and cannot be undone.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete", (d, w) -> io.execute(() -> {
                     db.deleteFailed(id);
@@ -2051,7 +2056,7 @@ public class MainActivity extends AppCompatActivity {
                 });
                 CommsTransport.send(node, crypto, m, new CommsTransport.SendCb() {   // best-effort chat receipt
                     @Override public void onSent() {}
-                    @Override public void onFailed(String e) {}
+                    @Override public void onFailed(String e, boolean uncertain) {}
                 });
             }
             @Override public void onError(String m) { safeDismiss(progress); payResult(false, "Payment failed: " + m, null); }
@@ -2124,9 +2129,9 @@ public class MainActivity extends AppCompatActivity {
                         db.setStatus(msg.id, "sent"); db.setSentBlock(msg.id, chainBlock);
                         ui.post(() -> { reloadConversation(msg.hashref); refreshFolderIfVisible(); });
                     }); }
-                    @Override public void onFailed(String e) { io.execute(() -> {
-                        db.setStatus(msg.id, "failed");
-                        ui.post(() -> { toast("Image send failed: " + e + " — kept in Outbox."); reloadConversation(msg.hashref); refreshFolderIfVisible(); });
+                    @Override public void onFailed(String e, boolean uncertain) { io.execute(() -> {
+                        db.markFailed(msg.id, uncertain);
+                        ui.post(() -> { toast((uncertain ? "Image send may have failed: " : "Image send failed: ") + e + " — kept in Outbox."); reloadConversation(msg.hashref); refreshFolderIfVisible(); });
                     }); }
                 });
             } catch (Throwable t) { ui.post(() -> { safeDismiss(progress); toast("Image send failed."); }); }
@@ -2212,7 +2217,7 @@ public class MainActivity extends AppCompatActivity {
         r.frompublickey = myId; r.topublickey = otherKey; r.payaddr = myPayaddr;
         r.message = ""; r.randomid = MailText.randomId(); r.date = System.currentTimeMillis();
         CommsTransport.send(node, crypto, r, new CommsTransport.SendCb() {
-            @Override public void onSent() {} @Override public void onFailed(String m) {}
+            @Override public void onSent() {} @Override public void onFailed(String m, boolean uncertain) {}
         });
     }
 
@@ -2287,6 +2292,7 @@ public class MainActivity extends AppCompatActivity {
                         o.put("message", m.message); o.put("randomid", m.randomid);
                         o.put("incoming", m.incoming); o.put("read", m.read); o.put("date", m.date); o.put("status", m.status);
                         o.put("type", m.type == null ? "text" : m.type);
+                        if (m.uncertain) o.put("uncertain", true);   // optional: absent = false; the desktop reader ignores unknown fields
                         if ("payment".equals(m.type)) {
                             o.put("amount", m.amount); o.put("tokenid", m.tokenid);
                             o.put("tokenname", m.tokenname); o.put("txpowid", m.txpowid);
@@ -2331,6 +2337,7 @@ public class MainActivity extends AppCompatActivity {
                     m.message = o.optString("message"); m.randomid = o.optString("randomid");
                     m.incoming = o.optBoolean("incoming"); m.read = o.optBoolean("read"); m.date = o.optLong("date"); m.status = o.optString("status", "");
                     m.type = o.optString("type", "text");
+                    m.uncertain = o.optBoolean("uncertain", false);   // old backups lack it
                     m.amount = o.optString("amount", ""); m.tokenid = o.optString("tokenid", "");
                     m.tokenname = o.optString("tokenname", ""); m.txpowid = o.optString("txpowid", "");
                     m.image = o.optString("image", "");

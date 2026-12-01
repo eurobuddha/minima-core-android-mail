@@ -33,6 +33,10 @@ public class NodeApi {
     /** Returned as the error message when the node says we are not enabled yet. */
     public static final String ERR_NOT_ENABLED = "NOT_ENABLED";
 
+    /** Error message when the node never replied inside the timeout. For a send the command may still have run:
+     *  a late reply is discarded (see {@link #cmd}), so the outcome is UNKNOWN. */
+    public static final String ERR_NO_RESPONSE = "Minima Core didn't respond. Is it installed, running and enabled?";
+
     private static final long READ_TIMEOUT_MS = 30000;
     private static final long WRITE_TIMEOUT_MS = 180000;   // build + proof-of-work + post is slow on mobile
 
@@ -86,7 +90,7 @@ public class NodeApi {
             mPending.remove(ref[0]);
             if (done[0] || dead()) return;
             done[0] = true;
-            if (cb != null) cb.onError("Minima Core didn't respond. Is it installed, running and enabled?");
+            if (cb != null) cb.onError(ERR_NO_RESPONSE);
         };
         ref[0] = timeout;
         mPending.add(timeout);

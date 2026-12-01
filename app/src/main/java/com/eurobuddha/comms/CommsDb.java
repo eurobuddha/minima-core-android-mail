@@ -16,7 +16,9 @@ import java.util.List;
 public class CommsDb extends SQLiteOpenHelper {
 
     private static final String DB = "minima_mail.db";
-    private static final int VERSION = 4;   // v4: + image (base64) on messages
+    private static final int VERSION = 5;   // v4: + image (base64) on messages; v5: + uncertain (a failed send whose outcome is unknown)
+    /** v5 column, shared by onCreate and the onUpgrade ALTER so a fresh install and a migrated one are identical. */
+    static final String UNCERTAIN_COL = "uncertain INTEGER DEFAULT 0";
     private static final String MSG = "messages";
     private static final String CON = "contacts";
     private static final String META = "meta";
@@ -30,7 +32,7 @@ public class CommsDb extends SQLiteOpenHelper {
                 "hashref TEXT NOT NULL, fromname TEXT, frompublickey TEXT, topublickey TEXT," +
                 "subject TEXT, message TEXT, randomid TEXT NOT NULL," +
                 "incoming INTEGER, read INTEGER, date INTEGER, status TEXT, sentblock INTEGER," +
-                "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT," +
+                "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT, " + UNCERTAIN_COL + "," +
                 "UNIQUE(hashref, randomid))");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg_hashref ON " + MSG + "(hashref)");
         db.execSQL("CREATE TABLE IF NOT EXISTS " + CON + " (" +
@@ -41,7 +43,7 @@ public class CommsDb extends SQLiteOpenHelper {
     @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {
         onCreate(db);
         for (String col : new String[]{"status TEXT", "sentblock INTEGER",
-                "type TEXT", "amount TEXT", "tokenid TEXT", "tokenname TEXT", "txpowid TEXT", "image TEXT"}) {
+                "type TEXT", "amount TEXT", "tokenid TEXT", "tokenname TEXT", "txpowid TEXT", "image TEXT", UNCERTAIN_COL}) {
             try { db.execSQL("ALTER TABLE " + MSG + " ADD COLUMN " + col); } catch (Exception ignored) {}
         }
     }
@@ -58,6 +60,7 @@ public class CommsDb extends SQLiteOpenHelper {
         v.put("status", m.status); v.put("sentblock", m.sentblock);
         v.put("type", m.type); v.put("amount", m.amount); v.put("tokenid", m.tokenid);
         v.put("tokenname", m.tokenname); v.put("txpowid", m.txpowid); v.put("image", m.image);
+        v.put("uncertain", m.uncertain ? 1 : 0);
         return getWritableDatabase().insertWithOnConflict(MSG, null, v, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
@@ -65,17 +68,17 @@ public class CommsDb extends SQLiteOpenHelper {
     public List<MailMessage> threads() {
         // NB: '' AS image — the list only needs the type for a "🖼 Photo" preview, never the blob itself.
         return query("SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-                "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image FROM " + MSG + " GROUP BY hashref ORDER BY date DESC", null);
+                "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image,uncertain FROM " + MSG + " GROUP BY hashref ORDER BY date DESC", null);
     }
 
     /** All messages in a thread, oldest first (conversation order). */
     public List<MailMessage> thread(String hashref) {
         return query("SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-                "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image FROM " + MSG + " WHERE hashref=? ORDER BY date ASC", new String[]{hashref});
+                "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain FROM " + MSG + " WHERE hashref=? ORDER BY date ASC", new String[]{hashref});
     }
 
     private static final String COLS = "id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image";
+            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain";
 
     /** Outbox: outgoing messages that have NOT reached the chain — still posting, or failed. */
     public List<MailMessage> outbox() {
@@ -136,8 +139,16 @@ public class CommsDb extends SQLiteOpenHelper {
         return getWritableDatabase().delete(MSG, DELETE_FAILED_WHERE, new String[]{String.valueOf(id)}) == 1;
     }
 
+    /** Any status change clears the uncertain flag; only {@link #markFailed} can set it. */
     public void setStatus(long id, String status) {
-        ContentValues v = new ContentValues(); v.put("status", status);
+        ContentValues v = new ContentValues(); v.put("status", status); v.put("uncertain", 0);
+        getWritableDatabase().update(MSG, v, "id=?", new String[]{String.valueOf(id)});
+    }
+
+    /** Record a failed send. {@code uncertain} = the outcome is unknown (timeout), so the message may in fact have
+     *  been posted; false = the node definitely refused it / it never left this phone. */
+    public void markFailed(long id, boolean uncertain) {
+        ContentValues v = new ContentValues(); v.put("status", "failed"); v.put("uncertain", uncertain ? 1 : 0);
         getWritableDatabase().update(MSG, v, "id=?", new String[]{String.valueOf(id)});
     }
 
@@ -162,6 +173,7 @@ public class CommsDb extends SQLiteOpenHelper {
                 m.type = c.getString(13); if (m.type == null) m.type = "text";
                 m.amount = nz(c.getString(14)); m.tokenid = nz(c.getString(15));
                 m.tokenname = nz(c.getString(16)); m.txpowid = nz(c.getString(17)); m.image = nz(c.getString(18));
+                m.uncertain = c.getInt(19) == 1;
                 out.add(m);
             }
         } finally { c.close(); }
