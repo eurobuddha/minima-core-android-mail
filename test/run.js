@@ -993,6 +993,24 @@ test("re-audit: checkmode that fails is NOT trust (fail closed); a refused comma
   assert.ok(!logged.some((l) => /SECURITY AtomiX|vault/.test(l)), "and never logged: " + logged.join(" | "));
 });
 
+test("N1: a page killed while merely HOLDING the lease (no signing mark) does not stop the service beyond 60 s", async () => {
+  const { page, svc, chain } = pair();
+  await boot(page); await boot(svc);
+  const held = await new Promise((r) => page.store.leaseAcquire("pdead", false, r));   // acquired, then the page died
+  assert.equal(held.won, true);
+  await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "busy", "fresh: not taken");
+  svc.store.exec("UPDATE `mm_lease` SET `ts`=1 WHERE `id`=1", () => {});            // no heartbeat for a long time
+  const r = await p(svc.engine.sendMessage, V.peer.publicId, { message: "after takeover" });
+  assert.equal(r.status, "sent");
+  assert.equal(chain.mail.length, 1);
+  // but a holder with a signing mark is never taken by the service, however old
+  const db2 = svc.store; const tok = await new Promise((r2) => db2.leaseAcquire("psign", false, r2, Date.now()));
+  await new Promise((r2) => db2.leaseSigning("psign", tok.epoch, r2));
+  svc.store.exec("UPDATE `mm_lease` SET `ts`=1, `signing`=1 WHERE `id`=1", () => {});
+  await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "y" }), (e) => e.code === "busy");
+  assert.equal(chain.mail.length, 1);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
