@@ -1,0 +1,8 @@
+{
+  "name": "minimamail-mds",
+  "private": true,
+  "description": "Minima Mail MiniDapp: on-chain encrypted mail, interoperable with the Minima Mail phone and desktop apps",
+  "scripts": {
+    "test": "node scripts/parity.cjs && node --test test/run.js && bash test/rhino.sh"
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "donors": {
+    "atomix": {
+      "commit": "505d7ad5eb92a0749818a95d78be27967162ea46"
+    },
+    "desktop": {
+      "commit": "11f658f91c82e72c3020628ddc931625084d5437"
+    }
+  },
+  "files": {
+    "vendor/atomix/rhino_shim.js": {
+      "donor": "atomix",
+      "src": "lib/rhino_shim.js",
+      "sha256": "3c836294a244afb5198002dcdce2c569eb166300553cb1ba60fb5b56209a487b"
+    },
+    "vendor/atomix/nacl.js": {
+      "donor": "atomix",
+      "src": "vendor/nacl.js",
+      "sha256": "68be2e21d81a0f4f35c15dcc526ab961a72512a6544bdf0235bdab8e11e1ab85"
+    },
+    "vendor/atomix/blake.js": {
+      "donor": "atomix",
+      "src": "vendor/blake.js",
+      "sha256": "f306dd49eabade396b0b82dd401947ede6dcf90d8727b5e4ed4733fc808ec0de"
+    },
+    "vendor/atomix/sha256.js": {
+      "donor": "atomix",
+      "src": "vendor/sha256.js",
+      "sha256": "9da0ef5a65b401f07f335a53f11ad71a542ce1a05719e5f45491caae9e6c5925"
+    },
+    "vendor/atomix/sha512.js": {
+      "donor": "atomix",
+      "src": "vendor/sha512.js",
+      "sha256": "3a16e7bacfa326638fd1ca071d6745a01ec8b8ce104c1feacf28a3145db2448c"
+    },
+    "vendor/atomix/hex.js": {
+      "donor": "atomix",
+      "src": "lib/hex.js",
+      "sha256": "679d2d8bf8089cb8a37be8da94df2e78c0f694afd77a496cc55838ee4f4a4270"
+    },
+    "vendor/atomix/flow.js": {
+      "donor": "atomix",
+      "src": "lib/flow.js",
+      "sha256": "991b78f92e8d5c9e94918d4049152fe661ea787bb71a22d62eec2ed47cc1a549"
+    },
+    "vendor/atomix/ax_sodium.js": {
+      "donor": "atomix",
+      "src": "crypto/ax_sodium.js",
+      "sha256": "ab932a63af008dde66b2ca6b09dceba1a172036fec2790807e47278935b6a201"
+    },
+    "vendor/atomix/identity.js": {
+      "donor": "atomix",
+      "src": "lib/identity.js",
+      "sha256": "a2a24dfd6dc4d0d25e64db740620c79928813f3e0d2d9e958d4b5c3f43af22eb"
+    },
+    "vendor/atomix/prng.js": {
+      "donor": "atomix",
+      "src": "lib/prng.js",
+      "sha256": "85d34716618c09824a62ab64a5083df1f96094cf6e8218630d1dcf429cd90d9c"
+    },
+    "vendor/atomix/mdsw.js": {
+      "donor": "atomix",
+      "src": "lib/mdsw.js",
+      "sha256": "ed00d92456fcfb010701e2022b6c22dcba5540e4a55a11cdb117c9d52292e45d"
+    },
+    "vendor/atomix/signgate.js": {
+      "donor": "atomix",
+      "src": "lib/signgate.js",
+      "sha256": "b205cd5382f2bba4b66c201c14333bff96b7e62c2c11ed22c296091eb18cb99e"
+    },
+    "vendor/desktop/mail.js": {
+      "donor": "desktop",
+      "src": "renderer/mail.js",
+      "sha256": "2e5ef5e44e4237f8c35c0afd5b3bb528deea8af8b595628c39bb12934dfc9572"
+    },
+    "vendor/desktop/mail.css": {
+      "donor": "desktop",
+      "src": "renderer/mail.css",
+      "sha256": "5d1e8b52afdb18601318fb73195af25a981350ac2e1e9e1882c325e4ec4370e7"
+    },
+    "vendor/desktop/i18n.js": {
+      "donor": "desktop",
+      "src": "renderer/i18n.js",
+      "sha256": "d8a98e09b78fd414988a621b8aa8d800b71bf7e5bbe16b3d26eb5bfb42cc8220"
+    },
+    "vendor/desktop/mailicons.js": {
+      "donor": "desktop",
+      "src": "renderer/mailicons.js",
+      "sha256": "87cfa5a534eb0ed38a1c1b168d41b773e9d856c900ece9085de9d3349b93cedc"
+    },
+    "vendor/desktop/paylabel.js": {
+      "donor": "desktop",
+      "src": "renderer/paylabel.js",
+      "sha256": "fa4d17bd36106b526e5fa46a304f85001b00bbac43f802fff39efd9f7d24db85"
+    },
+    "vendor/desktop/qrcode.js": {
+      "donor": "desktop",
+      "src": "renderer/qrcode.js",
+      "sha256": "79ec86f82856005b1c887905cfccfcfbec3821ca61c7fd5a952faa5f778f791c"
+    },
+    "vendor/desktop/tokenicons.js": {
+      "donor": "desktop",
+      "src": "renderer/tokenicons.js",
+      "sha256": "5652703028d2648bc06141151116deb5da7c87973ed600ea6692fe00ad57d018"
+    },
+    "vendor/desktop/mail-address-words.txt": {
+      "donor": "desktop",
+      "src": "main/mail-address-words.txt",
+      "sha256": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda"
+    }
+  }
+}

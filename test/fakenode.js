@@ -1,0 +1,64 @@
+/*
+ * fakenode.js: a scripted Minima node for the tests: the commands Minima Mail runs, answered in the node's reply
+ * shape ({ status, pending, response | error }). ES5, so the Node vm harness and the Rhino gate share it. One chain
+ * can back several "nodes" (wallets), so a message posted by one identity is scanned and opened by another.
+ *
+ * It holds only fixed DUMMY seeds and made-up addresses; no real coin, key or address is in here.
+ */
+(function (g) {
+  'use strict';
+  function chain() { return { tip: 1000, mail: [], beacons: [], seq: 0 }; }
+
+  /** node(opts): opts.chain (shared), opts.seed, opts.writemode (default true), opts.locked, opts.payaddr, opts.walletCoins. */
+  function node(opts) {
+    var ch = opts.chain, log = [];
+    var self = {
+      log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0,
+      walletCoins: opts.walletCoins || [
+        { coinid: '0x' + rep('c1', 32), address: '0x' + rep('a1', 32), amount: '5', tokenid: '0x00' },
+        { coinid: '0x' + rep('c2', 32), address: '0x' + rep('a2', 32), amount: '0.5', tokenid: '0x00' },
+        { coinid: '0x' + rep('c3', 32), address: '0x' + rep('d3', 32), amount: '0.000000001', tokenid: '0x00' }   // beacon-dust stand-in: not signable
+      ],
+      signable: opts.signable || ['0x' + rep('a1', 32), '0x' + rep('a2', 32)],
+      cmd: function (command, cb) { log.push(command); var r = answer(command); if (cb) cb(r); return r; }
+    };
+    function rep(s, n) { var o = ''; for (var i = 0; i < n; i++) o += s; return o; }
+    function ok(response) { return { status: true, pending: false, response: response }; }
+    function param(c, name) { var m = new RegExp('(?:^| )' + name + ':(\\S+)').exec(c); return m ? m[1] : null; }
+    function answer(c) {
+      var verb = c.split(' ')[0];
+      if (verb === 'checkmode') return ok({ writemode: self.writemode, dblocked: self.locked });
+      if (verb === 'random') return ok({ random: '0x' + rep('5a', 64) });
+      if (verb === 'vault') {
+        if (!self.writemode) return { status: false, pending: true, pendinguid: '0x01', error: 'This command needs to be confirmed and is now pending..' };
+        return ok({ phrase: 'DUMMY PHRASE NOT A WALLET', seed: opts.seed, locked: self.locked });
+      }
+      if (verb === 'getaddress') return ok({ address: opts.payaddr || ('0x' + rep('be', 32)), miniaddress: '' });
+      if (verb === 'block') return ok({ block: String(ch.tip) });
+      if (verb === 'checkaddress') return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: true });
+      if (verb === 'coins') {
+        if (param(c, 'relevant') === 'true') return ok(self.walletCoins.slice());
+        var addr = param(c, 'address'), depth = Number(param(c, 'depth') || 0);
+        if (self.refuseDepthOver && depth > self.refuseDepthOver) return { status: false, pending: false, error: 'too deep' };
+        var list = addr === '0x434841494E4D41494C' ? ch.mail : addr === '0x4D41494C4144445231' ? ch.beacons : [];
+        var st = param(c, 'state');
+        return ok(list.filter(function (x) { return x.created >= ch.tip - depth && (!st || (x.state[0] && x.state[0].data === st)); })
+          .sort(function (a, b) { return b.created - a.created; }));
+      }
+      if (verb === 'send') {
+        if (!self.writemode) return { status: false, pending: true, pendinguid: '0x02', error: 'This command needs to be confirmed and is now pending..' };
+        if (self.failSend) return { status: false, pending: false, error: self.failSend };
+        var m = / state:(\{[^ ]*\})(?: |$)/.exec(c), state = m ? JSON.parse(m[1]) : {}, ports = [];
+        for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: state[k] });
+        var coin = { coinid: '0x' + (1000000 + (++ch.seq)).toString(16) + rep('0', 56), address: param(c, 'address'), amount: param(c, 'amount'),
+          tokenid: param(c, 'tokenid') || '0x00', created: String(ch.tip), state: ports };
+        if (coin.address === '0x434841494E4D41494C') ch.mail.push(coin);
+        else if (coin.address === '0x4D41494C4144445231') ch.beacons.push(coin);
+        return ok({ txpowid: '0x' + rep('7e', 32) });
+      }
+      return { status: false, pending: false, error: 'fakenode: unscripted command ' + verb };
+    }
+    return self;
+  }
+  g.FakeNode = { chain: chain, node: node };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
