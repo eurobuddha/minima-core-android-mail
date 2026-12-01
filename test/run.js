@@ -973,6 +973,26 @@ test("W2 regression: a coin is hashed once ever; re-listing the window on later 
   assert.equal(opens(), 1);
 });
 
+test("re-audit: checkmode that fails is NOT trust (fail closed); a refused command is never handed to the vendored logger", async () => {
+  const { page, me, chain } = pair();
+  await boot(page);
+  const realCmd = me.cmd;
+  me.cmd = (c, cb) => (c === "checkmode" ? (cb && cb({ status: false, error: "busy" }), null) : realCmd(c, cb));
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "trust");
+  assert.equal(page.engine.ready(), false, "keys dropped");
+  assert.throws(() => page.engine.backupRoot(), /not ready/);
+  assert.equal(chain.mail.length, 0);
+  me.cmd = realCmd;
+  // I10: mdsw.unsafe would log the whole command; the engine refuses it first, with a fixed code only
+  await boot(page);
+  const logged = [];
+  page.MDS.log = (s) => logged.push(String(s));
+  const reply = await new Promise((res) => page.engine._cmd("balance; vault action:seed", res));
+  assert.equal(reply.status, false);
+  assert.ok(!me.log.some((c) => /balance; vault/.test(c)), "never reached the node");
+  assert.ok(!logged.some((l) => /SECURITY AtomiX|vault/.test(l)), "and never logged: " + logged.join(" | "));
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");

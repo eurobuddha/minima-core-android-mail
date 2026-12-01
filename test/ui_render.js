@@ -313,3 +313,16 @@ test("zh / ru / uk: the panel speaks the phone's language from the donor's catal
     pg.dom.window.close();
   }
 });
+
+test("re-audit: a page left open after the wallet is locked drops its keys at the next block and will not export them", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const pg = page(node, db);
+  pg.w.Blob = function () {}; pg.w.URL.createObjectURL = () => "blob:x"; pg.w.URL.revokeObjectURL = () => {};
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  node.locked = true;
+  pg.fire({ event: "NEWBLOCK", data: {} });
+  await wait(100);
+  await assert.rejects(pg.w.MMShell.api.mailExportBackup("correct horse battery"), (e) => /Unlock/.test(e.message));
+  pg.dom.window.close();
+});
