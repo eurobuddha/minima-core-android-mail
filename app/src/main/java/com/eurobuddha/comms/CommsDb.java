@@ -16,37 +16,54 @@ import java.util.List;
 public class CommsDb extends SQLiteOpenHelper {
 
     private static final String DB = "minima_mail.db";
-    private static final int VERSION = 5;   // v4: + image (base64) on messages; v5: + uncertain (a failed send whose outcome is unknown)
+    private static final int VERSION = 6;   // v4: + image (base64); v5: + uncertain (a failed send whose outcome is unknown); v6: + posting_since
     /** v5 column, shared by onCreate and the onUpgrade ALTER so a fresh install and a migrated one are identical. */
     static final String UNCERTAIN_COL = "uncertain INTEGER DEFAULT 0";
+    /** v6 column: epoch ms when the row last became 'posting' (insert, or a retry). 0/NULL on rows from older versions. */
+    static final String POSTING_SINCE_COL = "posting_since INTEGER DEFAULT 0";
     private static final String MSG = "messages";
     private static final String CON = "contacts";
     private static final String META = "meta";
 
-    public CommsDb(Context ctx) { super(ctx, DB, null, VERSION); }
-
-    @Override
-    public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE IF NOT EXISTS " + MSG + " (" +
+    /** A fresh install. Every statement is IF NOT EXISTS, so running it over an existing database changes nothing. */
+    static final String[] SCHEMA = {
+        "CREATE TABLE IF NOT EXISTS " + MSG + " (" +
                 "id INTEGER PRIMARY KEY AUTOINCREMENT," +
                 "hashref TEXT NOT NULL, fromname TEXT, frompublickey TEXT, topublickey TEXT," +
                 "subject TEXT, message TEXT, randomid TEXT NOT NULL," +
                 "incoming INTEGER, read INTEGER, date INTEGER, status TEXT, sentblock INTEGER," +
-                "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT, " + UNCERTAIN_COL + "," +
-                "UNIQUE(hashref, randomid))");
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_msg_hashref ON " + MSG + "(hashref)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS " + CON + " (" +
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, publickey TEXT UNIQUE)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS " + META + " (k TEXT PRIMARY KEY, v TEXT)");
-    }
+                "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT, " +
+                UNCERTAIN_COL + ", " + POSTING_SINCE_COL + "," +
+                "UNIQUE(hashref, randomid))",
+        "CREATE INDEX IF NOT EXISTS idx_msg_hashref ON " + MSG + "(hashref)",
+        "CREATE TABLE IF NOT EXISTS " + CON + " (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, publickey TEXT UNIQUE)",
+        "CREATE TABLE IF NOT EXISTS " + META + " (k TEXT PRIMARY KEY, v TEXT)",
+    };
 
-    @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {
-        onCreate(db);
-        for (String col : new String[]{"status TEXT", "sentblock INTEGER",
-                "type TEXT", "amount TEXT", "tokenid TEXT", "tokenname TEXT", "txpowid TEXT", "image TEXT", UNCERTAIN_COL}) {
-            try { db.execSQL("ALTER TABLE " + MSG + " ADD COLUMN " + col); } catch (Exception ignored) {}
+    /** Every messages column added after v1; onUpgrade tries each (a column that is already there just fails and is skipped). */
+    static final String[] ADDED_COLS = {"status TEXT", "sentblock INTEGER",
+            "type TEXT", "amount TEXT", "tokenid TEXT", "tokenname TEXT", "txpowid TEXT", "image TEXT",
+            UNCERTAIN_COL, POSTING_SINCE_COL};
+
+    /** Runs one SQL statement (SQLiteDatabase.execSQL in the app, a JDBC statement in the unit test). */
+    interface Sql { void exec(String sql); }
+
+    static void create(Sql db) { for (String q : SCHEMA) db.exec(q); }
+
+    /** The production upgrade path, from ANY earlier version, safe to run more than once. */
+    static void upgrade(Sql db) {
+        create(db);
+        for (String col : ADDED_COLS) {
+            try { db.exec("ALTER TABLE " + MSG + " ADD COLUMN " + col); } catch (Exception ignored) {}
         }
     }
+
+    public CommsDb(Context ctx) { super(ctx, DB, null, VERSION); }
+
+    @Override public void onCreate(SQLiteDatabase db) { create(db::execSQL); }
+
+    @Override public void onUpgrade(SQLiteDatabase db, int o, int n) { upgrade(db::execSQL); }
 
     // ----- messages -----
 
@@ -61,23 +78,27 @@ public class CommsDb extends SQLiteOpenHelper {
         v.put("type", m.type); v.put("amount", m.amount); v.put("tokenid", m.tokenid);
         v.put("tokenname", m.tokenname); v.put("txpowid", m.txpowid); v.put("image", m.image);
         v.put("uncertain", m.uncertain ? 1 : 0);
+        if ("posting".equals(m.status)) v.put("posting_since", System.currentTimeMillis());
         return getWritableDatabase().insertWithOnConflict(MSG, null, v, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
+    // NB: '' AS image — the list only needs the type for a "🖼 Photo" preview, never the blob itself.
+    static final String THREADS_SQL = "SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
+            "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image,uncertain FROM " + MSG + " GROUP BY hashref ORDER BY date DESC";
+    static final String THREAD_SQL = "SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
+            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain FROM " + MSG + " WHERE hashref=? ORDER BY date ASC";
+
     /** One row per thread = its latest message (SQLite bare-columns picks the MAX(date) row), newest first. */
     public List<MailMessage> threads() {
-        // NB: '' AS image — the list only needs the type for a "🖼 Photo" preview, never the blob itself.
-        return query("SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-                "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image,uncertain FROM " + MSG + " GROUP BY hashref ORDER BY date DESC", null);
+        return query(THREADS_SQL, null);
     }
 
     /** All messages in a thread, oldest first (conversation order). */
     public List<MailMessage> thread(String hashref) {
-        return query("SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-                "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain FROM " + MSG + " WHERE hashref=? ORDER BY date ASC", new String[]{hashref});
+        return query(THREAD_SQL, new String[]{hashref});
     }
 
-    private static final String COLS = "id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
+    static final String COLS = "id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
             "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain";
 
     /** Outbox: outgoing messages that have NOT reached the chain — still posting, or failed. */
@@ -139,37 +160,31 @@ public class CommsDb extends SQLiteOpenHelper {
         return getWritableDatabase().delete(MSG, DELETE_FAILED_WHERE, new String[]{String.valueOf(id)}) == 1;
     }
 
-    /** A row 'posting' this long can no longer be in flight (the longest wait is NodeApi's 180 s write timeout): the
-     *  activity was finishing when the node replied and the callback was dropped, so the row would sit on
-     *  "posting" with neither Retry nor Delete. */
+    /** A row 'posting' this long can no longer be in flight. The longest legitimate wait is SendPin's coins lookup (30 s) plus
+     *  one 30 s checkaddress per sequential candidate plus the send itself (180 s): minutes, but bounded by the candidate
+     *  count, so 10 minutes is a generous floor, not a hard proof. Past it the activity was finishing when the node replied,
+     *  the callback was dropped, and the row would sit on "posting" with neither Retry nor Delete. */
     static final long STALE_POSTING_MS = 10 * 60 * 1000L;
 
-    /** Outgoing, still 'posting', older than the cutoff (bound as ?), and never a payment row. */
+    /** Outgoing, still 'posting', never a payment row, and posting since before the cutoff (bound as ?). posting_since is when
+     *  the row last became 'posting' (insert or retry); rows from versions before v6 have 0/NULL and fall back to their date. */
     static final String STALE_POSTING_WHERE =
-            "incoming=0 AND status='posting' AND (type IS NULL OR type<>'payment') AND date<?";
+            "incoming=0 AND status='posting' AND (type IS NULL OR type<>'payment')" +
+            " AND COALESCE(NULLIF(posting_since,0),date)<?";
 
-    /** The single UPDATE that turns stale posting rows into failed+uncertain (their outcome is unknown), skipping
-     *  {@code inFlight} row ids — a retry keeps the message's ORIGINAL date, so a just-retried old row would
-     *  otherwise be failed again while it is genuinely being posted. */
-    static String failStaleSql(java.util.Collection<Long> inFlight) {
-        StringBuilder sb = new StringBuilder("UPDATE " + MSG + " SET status='failed', uncertain=1 WHERE " + STALE_POSTING_WHERE);
-        if (inFlight != null && !inFlight.isEmpty()) {
-            sb.append(" AND id NOT IN (");
-            boolean first = true;
-            for (long id : inFlight) { if (!first) sb.append(','); sb.append(id); first = false; }   // longs only: no injection
-            sb.append(')');
-        }
-        return sb.toString();
-    }
+    /** The single UPDATE that turns stale posting rows into failed+uncertain (their outcome is unknown). */
+    static final String FAIL_STALE_SQL = "UPDATE " + MSG + " SET status='failed', uncertain=1 WHERE " + STALE_POSTING_WHERE;
 
     /** Fail every outgoing non-payment row stuck 'posting' for over 10 minutes. */
-    public void failStalePosting(java.util.Collection<Long> inFlight) {
-        getWritableDatabase().execSQL(failStaleSql(inFlight), new Object[]{System.currentTimeMillis() - STALE_POSTING_MS});
+    public void failStalePosting() {
+        getWritableDatabase().execSQL(FAIL_STALE_SQL, new Object[]{System.currentTimeMillis() - STALE_POSTING_MS});
     }
 
-    /** Any status change clears the uncertain flag; only {@link #markFailed} can set it. */
+    /** Any status change clears the uncertain flag (only {@link #markFailed} can set it); becoming 'posting' (a retry)
+     *  restarts the stale-posting clock. */
     public void setStatus(long id, String status) {
         ContentValues v = new ContentValues(); v.put("status", status); v.put("uncertain", 0);
+        if ("posting".equals(status)) v.put("posting_since", System.currentTimeMillis());
         getWritableDatabase().update(MSG, v, "id=?", new String[]{String.valueOf(id)});
     }
 

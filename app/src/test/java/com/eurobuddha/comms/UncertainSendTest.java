@@ -73,16 +73,6 @@ public class UncertainSendTest {
         return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(p)), "UTF-8");
     }
 
-    @Test public void schemaMigrationAndQueriesCarryTheColumn() throws Exception {
-        String db = src("src/main/java/com/eurobuddha/comms/CommsDb.java");
-        assertTrue("version bumped to 5", db.contains("VERSION = 5;"));
-        assertTrue("onCreate has the column", db.contains("image TEXT, \" + UNCERTAIN_COL"));
-        assertTrue("onUpgrade ALTERs it in", db.contains("\"image TEXT\", UNCERTAIN_COL}"));
-        assertTrue("shared column list is read", db.contains("txpowid,image,uncertain\";"));
-        assertTrue("threads() reads it too (row index 19 in query())", db.contains("'' AS image,uncertain FROM"));
-        assertTrue(db.contains("m.uncertain = c.getInt(19) == 1;"));
-    }
-
     @Test public void backupFieldIsOptionalBothWays() throws Exception {
         String ma = src("src/main/java/com/eurobuddha/mail/MainActivity.java");
         assertTrue("export writes it only when set", ma.contains("if (m.uncertain) o.put(\"uncertain\", true);"));

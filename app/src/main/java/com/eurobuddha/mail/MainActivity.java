@@ -115,8 +115,6 @@ public class MainActivity extends AppCompatActivity {
     private String openPayContact;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    /** Row ids of retries currently being posted by THIS activity (exempt from the stale-posting sweep). */
-    private final java.util.Set<Long> retrying = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.concurrent.ExecutorService io = java.util.concurrent.Executors.newSingleThreadExecutor();
     private BroadcastReceiver notifyReceiver;
 
@@ -147,7 +145,7 @@ public class MainActivity extends AppCompatActivity {
         MailAddress.init(this);
         ls = Sodium.get();
         db = new CommsDb(this);
-        io.execute(() -> db.failStalePosting(retrying));   // a send whose reply was dropped last run: failed + uncertain
+        io.execute(() -> db.failStalePosting());   // a send whose reply was dropped last run: failed + uncertain
         Design.load(db.getMeta("theme", "light"));
         // Reuse PandaPools: native dialogs follow the selected app palette, not the system mode.
         getDelegate().setLocalNightMode(!Design.LIGHT
@@ -944,7 +942,7 @@ public class MainActivity extends AppCompatActivity {
         rv.setAdapter(adapter);
 
         io.execute(() -> {
-            if (outboxView) db.failStalePosting(retrying);   // io is single-threaded: this runs before the read below
+            if (outboxView) db.failStalePosting();   // io is single-threaded: this runs before the read below
             List<MailMessage> l = outboxView ? db.outbox() : db.sent();
             ui.post(() -> {
                 data.clear(); data.addAll(l); adapter.notifyDataSetChanged();
@@ -1842,7 +1840,6 @@ public class MainActivity extends AppCompatActivity {
     private void postMessage(final MailMessage m) {
         CommsTransport.send(node, crypto, m, new CommsTransport.SendCb() {
             @Override public void onSent() {
-                retrying.remove(m.id);
                 io.execute(() -> {
                     db.setStatus(m.id, "sent");
                     db.setSentBlock(m.id, chainBlock);
@@ -1850,7 +1847,6 @@ public class MainActivity extends AppCompatActivity {
                 });
             }
             @Override public void onFailed(String err, boolean uncertain) {
-                retrying.remove(m.id);
                 io.execute(() -> {
                     db.markFailed(m.id, uncertain);
                     ui.post(() -> {
@@ -1880,7 +1876,6 @@ public class MainActivity extends AppCompatActivity {
             // re-read the row right before marking it posting: it may have been deleted, or already retried (io is single-threaded)
             final MailMessage m = db.message(id);
             if (m == null || !"failed".equals(m.status)) { ui.post(() -> { toast("That message is no longer in the Outbox."); refreshFolderIfVisible(); }); return; }
-            retrying.add(id);   // before the status flips, so no sweep can fail it while it is being posted
             db.setStatus(id, "posting");
             ui.post(() -> { refreshFolderIfVisible(); postMessage(m); });
         });
