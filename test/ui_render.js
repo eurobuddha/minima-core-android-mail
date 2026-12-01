@@ -340,3 +340,23 @@ test("P3 in the page: Send funds says where a link-sourced address came from", a
   assert.ok(await until(() => pg.$("#mmPayHint") && /contact link you pasted/.test(pg.$("#mmPayHint").textContent)), pg.$("#mmPayHint") && pg.$("#mmPayHint").textContent);
   pg.dom.window.close();
 });
+
+test("P1 in the page: Send funds warns about an unresolved payment to that peer, shows it whole, and records the owner's check", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  svc.store.addContact(V.peer.publicId, "Peer");
+  await p(svc.store.addMessage, { hashref: svc.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "88".repeat(32), frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: Date.now(), status: "posting", sentblock: 0, type: "payment", amount: "5", tokenid: "0x00",
+    tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "unknown", postingSince: Date.now(), message: "" });
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  pg.w.MailPanel._open("funds", V.peer.publicId, "");
+  assert.ok(await until(() => pg.$("#sheetOv")), "warned first");
+  assert.ok(pg.$("#sheetOv").textContent.includes("0x" + "cf".repeat(32)) && pg.$("#sheetOv").textContent.includes("5 Minima"), "the whole address, amount and token");
+  pg.$$("#sheetOv button[data-i]")[1].click();                    // "I have checked: it was NOT paid"
+  assert.ok(await until(() => pg.$("#mmAmt")), "then the payment form opens");
+  pg.dom.window.close();
+});

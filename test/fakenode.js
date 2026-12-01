@@ -16,7 +16,7 @@
       log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0, pendingUids: {},
       mine: [opts.payaddr || ('0x' + rep('be', 32))],
       balances: [{ tokenid: '0x00', confirmed: '10', sendable: '5.5' },
-        { tokenid: '0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90', confirmed: '100', sendable: '100', token: { name: 'MxUSD', decimals: 8 } }],
+        { tokenid: '0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90', confirmed: '100', sendable: '100', token: 'MxUSD', details: { decimals: 8 } }],
       walletCoins: opts.walletCoins || [
         { coinid: '0x' + rep('c1', 32), address: '0x' + rep('a1', 32), amount: '5', tokenid: '0x00' },
         { coinid: '0x' + rep('c2', 32), address: '0x' + rep('a2', 32), amount: '0.5', tokenid: '0x00' },
@@ -57,7 +57,8 @@
         if (!/^(0x[0-9A-Fa-f]{64}|Mx[0-9A-Za-z]{40,80})$/.test(param(c, 'address') || '')) return { status: false, pending: false, error: 'Invalid address' };
         return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 });
       }
-      if (verb === 'balance') return ok(self.balances);
+      if (verb === 'balance') return ok(self.balances.map(function (b) { var o = JSON.parse(JSON.stringify(b)); if (param(c, 'tokendetails') !== 'true') delete o.details; return o; }));
+      if (verb === 'history') return ok({ txpows: ch.payments.map(function (p) { return { txpowid: p.txpowid, header: { timemilli: String(p.at) }, body: { txn: { outputs: ch.txpows[p.txpowid].outputs } } }; }) });
       if (verb === 'txpow') {
         var t = ch.txpows[param(c, 'onchain') || param(c, 'txpowid')];
         if (param(c, 'onchain')) return ok({ found: !!t });
@@ -90,7 +91,7 @@
         var txid = '0x' + ('00000000' + (++ch.seq).toString(16)).slice(-8) + rep('7e', 28);
         if (coin.address === '0x434841494E4D41494C') ch.mail.push(coin);
         else if (coin.address === '0x4D41494C4144445231') ch.beacons.push(coin);
-        else ch.payments.push({ txpowid: txid, address: coin.address, amount: coin.amount, tokenid: coin.tokenid, command: c });
+        else ch.payments.push({ txpowid: txid, address: coin.address, amount: coin.amount, tokenid: coin.tokenid, command: c, at: Date.now() });
         var isTok = coin.tokenid !== '0x00';
         ch.txpows[txid] = { outputs: [{ address: coin.address, tokenid: coin.tokenid, amount: isTok ? '0.000000001' : coin.amount, tokenamount: isTok ? coin.amount : undefined }] };
         return ok({ txpowid: txid });

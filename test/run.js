@@ -879,11 +879,13 @@ test("a Minima payment: pinned, sent once, then a receipt the peer opens; the pe
   assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, "another-message"), "unverified", "a second message claiming the same txid");
   assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, "1.26", got.randomid), "unverified", "the amount must match exactly");
 });
-test("an MxUSD payment is never pinned, is named MxUSD on the wire, and is truncated (never rounded) to the token's decimals", async () => {
+test("an MxUSD payment is never pinned, is named MxUSD on the wire, and is sent exactly as reviewed (more places than the token has: refused)", async () => {
   const t = twoNodes();
   await boot(t.mePage);
-  await p(t.mePage.engine.payOptions);                        // learns MxUSD's 8 decimals
-  const r = await p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2.123456789", MXUSD_ID.toLowerCase(), "USDT", "", "");
+  await p(t.mePage.engine.payOptions);                        // learns MxUSD's 8 decimals from balance tokendetails:true
+  await assert.rejects(p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2.123456789", MXUSD_ID.toLowerCase(), "USDT", "", ""), /8 decimal places/);
+  assert.equal(t.chain.payments.length, 0, "nothing cut, nothing sent");
+  const r = await p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2.12345678", MXUSD_ID.toLowerCase(), "USDT", "", "");
   assert.equal(r.tokenname, "MxUSD"); assert.equal(r.amount, "2.12345678");
   assert.match(t.chain.payments[0].command, new RegExp("^send amount:2\\.12345678 address:0x(cf){32} tokenid:" + MXUSD_ID + "$"));
 });
@@ -892,7 +894,7 @@ test("refused before any money moves: another token, a bad amount, a Mail key or
   await boot(t.mePage);
   const pa = "0x" + "cf".repeat(32), go = (...a) => p(t.mePage.engine.pay, ...a);
   await assert.rejects(go(V.peer.publicId, pa, "1", "0x" + "12".repeat(32), "X", "", ""), /Minima and MxUSD only/);
-  for (const bad of ["0", "-1", "1e5", "abc", "0.0000000000000000000000000000000000000000000001"]) await assert.rejects(go(V.peer.publicId, pa, bad, "0x00", "Minima", "", ""), /Invalid amount/);
+  for (const bad of ["0", "-1", "1e5", "abc", "0.0000000000000000000000000000000000000000000001"]) await assert.rejects(go(V.peer.publicId, pa, bad, "0x00", "Minima", "", ""), /Invalid amount|decimal places/);
   await assert.rejects(go(V.peer.publicId, V.peer.publicId, "1", "0x00", "Minima", "", ""), /Invalid pay address/);
   await assert.rejects(go(V.peer.publicId, "Mx" + "A".repeat(40) + " address:0x" + "ee".repeat(32), "1", "0x00", "Minima", "", ""), /Invalid pay address/);
   assert.equal(t.chain.payments.length, 0);
@@ -1038,6 +1040,97 @@ test("P3: a pay address from a pasted link or a backup is labelled by its source
   await boot(page);
   await p(page.engine.addContact, V.peer.publicId + "|Mx" + "C".repeat(50), "Peer");
   assert.equal(page.engine.payaddrSource(V.peer.publicId), "link");
+});
+
+// ---------------------------------------------------------------- payment intents (re-audit P1 / P4 / W6)
+test("P1: the payment is recorded before the money moves; a lost reply ends the wait as 'outcome unknown'; a reload shows it", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true, holdSends: true });
+  await boot(page);
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1.5", "0x00", "Minima", "rent", ""), (e) => e.code === "unknown" && /may have been submitted/.test(e.message));
+  assert.equal(chain.payments.length, 1, "the money did move (its answer never came)");
+  const reload = host({ node, db, page: true });              // the WebView was killed; Mail is opened again
+  await boot(reload);
+  const th = reload.engine.threads();
+  assert.equal(th.length, 1);
+  const m = reload.engine.thread(th[0].hashref)[0];
+  assert.equal(m.type, "payment"); assert.equal(m.status, "posting", "no Retry, no Delete");
+  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. Note: rent$/);
+  assert.equal(reload.engine.openPayments(V.peer.publicId).length, 1);
+  page.engine.releaseLease();
+});
+test("P1: the service finds the payment in the node's history, marks it paid and sends exactly ONE receipt", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true, holdSends: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2", "0x00", "Minima", "", ""));
+  page.engine.releaseLease();
+  chain.tip++; await done(svc.engine.tick);
+  await done(page.store.refresh);
+  const m = page.store.all().find((x) => x.type === "payment");
+  assert.equal(m.ps, "paid"); assert.equal(m.txpowid, chain.payments[0].txpowid);
+  assert.equal(chain.mail.length, 1, "one receipt");
+  for (let i = 0; i < 3; i++) { chain.tip++; await done(svc.engine.tick); }
+  assert.equal(chain.mail.length, 1, "and only one");
+  assert.equal(chain.payments.length, 1, "money never sent again");
+});
+test("P1: an intent the chain does not show stays unknown — never 'not paid' by itself — and only the owner dismisses it", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  const old = Date.now() - 11 * 60 * 1000;
+  await p(page.store.addMessage, { hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "77".repeat(32), frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: old, status: "posting", sentblock: 0, type: "payment", amount: "9", tokenid: "0x00",
+    tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "intent", postingSince: old, message: "" });
+  chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
+  const m = page.store.getMessage(page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "77".repeat(32));
+  assert.equal(m.ps, "unknown");
+  await assert.rejects(p(page.engine.discardFailed, m.hashref, m.randomid));
+  await assert.rejects(p(page.engine.retrySend, m.hashref, m.randomid), /outcome is not known/);
+  await p(page.engine.decidePayment, m.hashref, m.randomid, false);
+  assert.equal(page.engine.openPayments().length, 0);
+  assert.equal(page.store.metaGet("paychecked:" + m.randomid).paid, false, "the owner's choice is recorded");
+});
+test("P4: a queued payment approved while the service had no keys is reconciled later: paid, one receipt; a denied one stays unknown", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page);
+  node.queueSends = true;
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", ""), (e) => e.code === "pending");
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "4", "0x00", "Minima", "", ""), (e) => e.code === "pending");
+  node.queueSends = false;
+  const uids = Object.keys(node.pendingUids);
+  node.decide(uids[0], true);                                   // approved while nobody listened
+  node.decide(uids[1], false);                                  // denied while nobody listened
+  assert.equal(chain.payments.length, 1);
+  await boot(svc);                                              // the service gets its keys back later
+  chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
+  const rows = page.store.all().filter((x) => x.type === "payment");
+  assert.equal(rows.find((x) => x.amount === "3").ps, "paid");
+  assert.equal(rows.find((x) => x.amount === "4").ps, "unknown", "not on chain, decided unseen: unknown, never 'not paid'");
+  assert.equal(chain.mail.length, 1, "one receipt, for the approved one");
+});
+test("W6: a payment RECEIPT stuck in Posting expires to failed after 10 minutes, and Retry re-sends the receipt only", async () => {
+  const { page, svc, chain } = pair();
+  await boot(page); await boot(svc);
+  await p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1", "0x00", "Minima", "", "");
+  const m = page.store.all().find((x) => x.type === "payment");
+  page.store.setStatus(m.hashref, m.randomid, { status: "posting", postingSince: Date.now() - 11 * 60 * 1000 });
+  chain.mail.length = 0;                                       // as if the receipt never reached the chain
+  chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
+  assert.equal(page.store.getMessage(m.hashref, m.randomid).status, "failed");
+  assert.equal(await p(page.engine.retrySend, m.hashref, m.randomid), true);
+  assert.equal(chain.payments.length, 1); assert.equal(chain.mail.length, 1);
+});
+test("eviction never drops a payment row or an unresolved intent", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const h = host({ node, db, limits: { maxMessages: 2 } });
+  await done(h.store.init);
+  const row = (rid, extra) => Object.assign({ hashref: "ab".repeat(32), randomid: rid, frompublickey: "me", topublickey: "p", incoming: false, read: true, date: 1, status: "sent", sentblock: 0, type: "text", message: "m" }, extra || {});
+  await p(h.store.addMessage, row("pay", { type: "payment", ps: "unknown", amount: "1", tokenid: "0x00" }));
+  for (const r of ["a", "b", "c"]) await p(h.store.addMessage, row(r));
+  assert.ok(h.store.getMessage("ab".repeat(32), "pay"), "kept");
+  assert.equal(h.store.all().filter((m) => m.type !== "payment").length, 2);
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
