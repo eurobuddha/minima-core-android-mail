@@ -144,3 +144,23 @@ test("a received photo is drawn from its data, whole", async () => {
   assert.ok(await until(() => pg.$(".mm-row .mm-snip") && pg.$(".mm-row .mm-snip").textContent === "Photo"), "the inbox row says Photo");
   pg.dom.window.close();
 });
+
+test("W4 in the page: Add contact by beacon words shows the whole key and saves only on Yes", async () => {
+  const chain = FakeNode.chain();
+  const peerSvc = host({ node: FakeNode.node({ chain, seed: V.seeds.peer }), db: MiniSQL.create() });
+  await p(peerSvc.engine.boot);
+  await p(peerSvc.engine.answerPublishNotice, true);
+  await done(peerSvc.engine.renewAddresses);
+  const node = FakeNode.node({ chain, seed: V.seeds.me }), pg = page(node, MiniSQL.create());
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mm-dlg .mm-dcancel"))); pg.$(".mm-dlg .mm-dcancel").click();
+  const added = pg.w.MMShell.api.mailAddContact(V.peer.phrase, "Peer").then(() => "saved", (e) => "refused: " + e.message);
+  assert.ok(await until(() => pg.$("#confirmOv")), "the confirmation dialog");
+  assert.ok(pg.$("#confirmOv").textContent.includes(V.peer.publicId), "with the WHOLE key");
+  pg.$("#cfCancel").click();
+  assert.match(await added, /^refused/);
+  const again = pg.w.MMShell.api.mailAddContact(V.peer.phrase, "Peer").then(() => "saved");
+  assert.ok(await until(() => pg.$("#cfOk"))); pg.$("#cfOk").click();
+  assert.equal(await again, "saved");
+  pg.dom.window.close();
+});

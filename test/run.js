@@ -712,6 +712,22 @@ test("pay addresses learned from mail are bounded; contacts' and correspondents'
   assert.ok(pas.includes("pa:0x" + String(249).padStart(128, "0")) && !pas.includes("pa:0x" + String(10).padStart(128, "0")));
 });
 
+test("W4: a contact added by six words found on chain needs the whole key confirmed first", async () => {
+  const chain = FakeNode.chain();
+  const peerSvc = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  await boot(peerSvc);
+  await p(peerSvc.engine.answerPublishNotice, true);
+  await done(peerSvc.engine.renewAddresses);
+  const me = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
+  await boot(me);
+  await assert.rejects(p(me.engine.addContact, V.peer.phrase, "Peer"), (e) => e.code === "confirm" && e.detail.key === V.peer.publicId);
+  assert.equal(me.engine.contacts().length, 0);
+  await assert.rejects(p(me.engine.sendMessage, V.peer.publicId, { message: "x" }), /Confirm the recipient/, "and is still not trusted for sending");
+  await p(me.engine.confirmRecipient, V.peer.publicId);
+  await p(me.engine.addContact, V.peer.phrase, "Peer");
+  assert.equal(me.engine.contacts()[0].publicId, V.peer.publicId);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
