@@ -69,7 +69,7 @@
           }));
       }
       if (verb === 'send') {
-        if (!self.writemode) return queued(c);
+        if (!self.writemode || self.queueSends) return queued(c);   // queueSends: trust revoked between checkmode and the send
         if (self.failSend) return { status: false, pending: false, error: self.failSend };
         var m = / state:(\{[^ ]*\})(?: |$)/.exec(c), state = m ? JSON.parse(m[1]) : {}, ports = [];
         for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: /^0x[0-9a-fA-F]+$/.test(state[k]) ? '0x' + state[k].substring(2).toUpperCase() : state[k] });

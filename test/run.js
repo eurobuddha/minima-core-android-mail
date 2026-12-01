@@ -131,7 +131,7 @@ test("a message is pinned to the smallest signable covering coin, posted to CHAI
 test("pending:true (READ trust) is never success: the message is failed, nothing reached the chain", async () => {
   const { page, me, chain } = pair();
   await boot(page);
-  me.writemode = false;
+  me.queueSends = true;                                  // checkmode said WRITE, but the node queued the send itself
   await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "pending");
   assert.equal(chain.mail.length, 0);
   assert.equal(page.engine.outbox()[0].status, "failed");
@@ -420,7 +420,7 @@ test("nothing is published before the one-time notice; answered, the service pos
   const other = host({ node: me, db: MiniSQL.create() });
   await boot(other);
   assert.equal(await p(other.engine.publishNoticeDue), false);
-  assert.equal(other.store.metaGet("mail-address-notice"), "published-before");
+  assert.equal(other.store.metaGet("mail-address-notice:" + V.me.publicId), "published-before");
 });
 test("declining the notice turns publication off for good, until it is turned on", async () => {
   const { svc, page, chain } = pair();
@@ -731,22 +731,22 @@ test("W4: a contact added by six words found on chain needs the whole key confir
 test("W7: a message queued for approval is failed with its Pending uid; approval makes it sent; Retry waits while it is queued", async () => {
   const { page, svc, me, chain } = pair();
   await boot(page); await boot(svc);
-  me.writemode = false;                                  // WRITE trust revoked mid-run
+  me.queueSends = true;                                  // WRITE trust revoked between checkmode and the send
   await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "queued" }), (e) => e.code === "pending");
   const m = page.engine.outbox()[0];
   assert.equal(m.status, "failed"); assert.ok(m.puid);
   await assert.rejects(p(page.engine.retrySend, m.hashref, m.randomid), /waiting for approval/);
   assert.equal(chain.mail.length, 0);
-  me.writemode = true;
+  me.queueSends = false;
   const ev = me.decide(m.puid, true);                    // the owner approves it in the Pending list: it posts
   assert.equal(chain.mail.length, 1);
   await done(svc.engine.onPending, ev);
   await done(page.store.refresh);
   assert.equal(page.store.getMessage(m.hashref, m.randomid).status, "sent", "reflected as sent, not left failed");
   // a denied one stays failed and its Retry is free again
-  me.writemode = false;
+  me.queueSends = true;
   await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "denied" }));
-  me.writemode = true;
+  me.queueSends = false;
   const d = page.engine.outbox().find((x) => x.message === "denied");
   await done(svc.engine.onPending, me.decide(d.puid, false));
   await done(page.store.refresh);
@@ -757,27 +757,67 @@ test("W7: a beacon queued for approval is never stuck: a denial or a vanished Pe
   const { page, svc, me, chain } = pair();
   await boot(page); await boot(svc);
   await p(page.engine.answerPublishNotice, true);
-  me.writemode = false;
+  me.queueSends = true;
   await done(svc.engine.renewNow);
   const job = () => svc.store.metaGet("mail-address-publications")[V.me.publicId];
   assert.equal(job().pending, true); assert.ok(job().puid);
   assert.equal(chain.beacons.length, 0);
   await done(svc.engine.onPending, me.decide(job().puid, false));    // denied
   assert.equal(job().pending, false);
-  me.writemode = true;
+  me.queueSends = false;
   await done(svc.engine.renewNow);
   assert.equal(chain.beacons.length, 1, "posted once trust is back");
   // the other path: the Pending entry vanished while the service was away (no MDS_PENDING seen)
   const { page: p2, svc: s2, me: n2, chain: c2 } = pair();
   await boot(p2); await boot(s2);
   await p(p2.engine.answerPublishNotice, true);
-  n2.writemode = false; await done(s2.engine.renewNow);
+  n2.queueSends = true; await done(s2.engine.renewNow);
   const uid = s2.store.metaGet("mail-address-publications")[V.me.publicId].puid;
-  delete n2.pendingUids[uid]; n2.writemode = true;
+  delete n2.pendingUids[uid]; n2.queueSends = false;
   const pubs = s2.store.metaGet("mail-address-publications"); pubs[V.me.publicId].next = 0; s2.store.metaSet("mail-address-publications", pubs);
   await done(s2.engine.renewNow);                        // checkpending: gone -> freed
   await done(s2.engine.renewNow);
   assert.equal(c2.beacons.length, 1);
+});
+
+// ---------------------------------------------------------------- identity lifecycle (audit W9 / S10)
+test("W9: a different seed on the same database stops the old card, re-asks the notice, restarts cursors, hides old threads", async () => {
+  const chain = FakeNode.chain(), db = MiniSQL.create();
+  const a = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db, page: true });
+  await boot(a);
+  await p(a.engine.answerPublishNotice, true);
+  await p(a.engine.sendMessage, V.peer.publicId, { message: "old identity's mail" });
+  a.store.metaSet("scanned_tip_block", 999);
+  // the wallet is restored to another seed; Mail boots again on the same MDS database
+  const b = host({ node: FakeNode.node({ chain, seed: "0x" + "33".repeat(32) }), db, page: true });
+  await boot(b);
+  const newId = b.engine.myIdentity().publicId;
+  assert.ok(newId !== V.me.publicId && newId !== V.peer.publicId);
+  assert.equal(b.store.metaGet("mm-owner"), newId);
+  assert.deepEqual(b.store.metaGet("mail-address-publications")[V.me.publicId], undefined, "the old card is no longer published");
+  assert.equal(await p(b.engine.publishNoticeDue), true, "the notice is asked again for the new identity");
+  assert.equal(b.store.metaGet("scanned_tip_block"), undefined, "history is read again for the new identity");
+  assert.equal(b.engine.threads().length, 0, "the old identity's threads are hidden");
+  assert.equal(b.store.all().length, 1, "but not deleted");
+});
+test("S10: a locked wallet or revoked WRITE trust drops the keys: no decrypting, no notifying, no sending, until trust returns", async () => {
+  const { svc, page, me, chain } = pair();
+  await boot(svc); await boot(page);
+  const heard = []; svc.engine.on("incoming", (e) => heard.push(e));
+  const opens = countOpens(svc);
+  me.writemode = false;
+  coin(chain, blobOf("text").blob); chain.tip++;
+  await done(svc.engine.tick);
+  assert.equal(svc.engine.ready(), false, "the service dropped its keys");
+  assert.equal(opens(), 0); assert.equal(heard.length, 0);
+  me.writemode = true; me.locked = true;
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "locked");
+  assert.equal(page.engine.ready(), false);
+  assert.equal(chain.mail.length, 1, "nothing sent");
+  me.locked = false;
+  await boot(svc);
+  chain.tip++; await done(svc.engine.tick);
+  assert.equal(svc.store.all().length, 1, "after trust returns the message is received");
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels

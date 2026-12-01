@@ -58,6 +58,7 @@ function svcBooted(err) {
 /** One heartbeat; the page hears "changed" only when something did change (scan status included). */
 function svcTick(always) {
     svcEngine().tick(function () {
+        if (!SVC.engine.ready()) SVC.booted = false;   // the keys were dropped (locked / trust revoked): boot again on the next block
         if (SVC.dirty || always) { SVC.dirty = false; tell('changed'); }
     });
 }
