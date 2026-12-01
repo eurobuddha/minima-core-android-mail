@@ -37,13 +37,15 @@ function toWire(m) {
     { name: "subject", from: peer, to: me, w: { ...base, subject: "Lunch", message: "Thursday?", randomid: "bb".repeat(32), type: "text" } },
     { name: "image", from: peer, to: me, w: { ...base, subject: "", message: "", randomid: "cc".repeat(32), type: "image", image: b64 } },
     { name: "notme", from: peer, to: peer, w: { ...base, subject: "", message: "not for you", randomid: "dd".repeat(32), type: "text" } },
+    // a photo as big as the PHONE sends (its cap is 49 000 sealed bytes, MainActivity.java:2117), over the desktop's 32 000
+    { name: "phoneimage", from: peer, to: me, phone: true, w: { ...base, subject: "", message: "", randomid: "ff".repeat(32), type: "image", image: b64.repeat(2).slice(0, 23800) } },
     { name: "payaddrreq", from: peer, to: me, w: { ...base, subject: "", message: "", randomid: "ee".repeat(32), type: "payaddr-req" } }
   ];
   const sealed = [];
   for (const v of wires) {
     const wire = toWire({ ...v.w, from: v.from.publicId, to: v.to.publicId });
     const blob = await mc.seal(v.from, v.to.publicId, Buffer.from(wire, "utf8"));
-    if (mail._limits.sealedTooBig(blob)) throw new Error("vector " + v.name + " is over the desktop cap");
+    if (v.phone ? blob.length / 2 > 49000 : mail._limits.sealedTooBig(blob)) throw new Error("vector " + v.name + " is over its sender's cap");
     sealed.push({ name: v.name, from: v.from === me ? "me" : "peer", to: v.to === me ? "me" : "peer", wire, blob });
   }
   const threadKeys = [["", me.publicId, peer.publicId], ["Lunch", me.publicId, peer.publicId], ["Lunch", peer.publicId, me.publicId]]

@@ -123,3 +123,24 @@ test("Outbox: a failed send shows Retry and Delete; Retry posts it and it moves 
   assert.ok(await until(() => pg.$(".mm-srow .mm-stat") && /On-chain/.test(pg.$(".mm-srow .mm-stat").textContent)), "in Sent, on-chain");
   pg.dom.window.close();
 });
+
+test("a received photo is drawn from its data, whole", async () => {
+  const chain = FakeNode.chain();
+  const node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice", "declined");
+  const v = V.sealed.find((s) => s.name === "phoneimage");
+  chain.mail.push({ coinid: "0x77", address: "0x434841494E4D41494C", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip), state: [{ port: 99, data: "0x" + v.blob }] });
+  chain.tip++;
+  assert.equal(await done(svc.engine.tick), 1);
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mm-row")));
+  pg.$(".mm-row").click();
+  assert.ok(await until(() => pg.$("img.mm-img")));
+  assert.equal(pg.$("img.mm-img").getAttribute("src"), "data:image/jpeg;base64," + JSON.parse(v.wire).image);
+  pg.$("#mmBack").click();
+  assert.ok(await until(() => pg.$(".mm-row .mm-snip") && pg.$(".mm-row .mm-snip").textContent === "Photo"), "the inbox row says Photo");
+  pg.dom.window.close();
+});

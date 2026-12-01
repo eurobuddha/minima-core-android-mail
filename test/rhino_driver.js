@@ -41,8 +41,8 @@ MAIN({ event: 'NEWBLOCK', data: {} });
 var stored = SVC.engine.threads();
 check(stored.length === 2, 'NEWBLOCK scan stored the desktop vectors as 2 threads (no subject: text + photo; "Lunch")');
 var count = 0; SVC.engine.threads().forEach(function (t) { count += t.count; });
-check(count === 3, '3 messages: text, subject, 14 000-character photo; not the one for someone else, not the control coin');
-check(NOTES.length === 1 && NOTES[0].indexOf('3 new messages. Peer: ') === 0, 'one notification: ' + NOTES[0]);
+check(count === 4, '4 messages: text, subject, a 14 000-character photo and a 48 982-byte phone photo; not the one for someone else, not the control coin');
+check(NOTES.length === 1 && NOTES[0].indexOf('4 new messages. Peer: ') === 0, 'one notification: ' + NOTES[0]);
 check(COMMS.length === 1 && JSON.parse(COMMS[0]).mm === 'changed', 'told the page "changed"');
 
 COMMS.length = 0;

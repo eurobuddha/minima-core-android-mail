@@ -51,17 +51,18 @@ test("desktop-sealed blobs open (text, subject, photo at the renderer cap); one 
   for (const s of V.sealed) coin(chain, s.blob);
   chain.tip += 1;
   const fresh = await done(svc.engine.scan);
-  assert.equal(fresh, 3, "text + subject + image; notme and the payaddr control coin are not mail");
+  assert.equal(fresh, 4, "text + subject + photo + phone-size photo; notme and the payaddr control coin are not mail");
   const all = svc.store.all();
-  for (const name of ["text", "subject", "image"]) {
+  for (const name of ["text", "subject", "image", "phoneimage"]) {
     const w = JSON.parse(blobOf(name).wire), m = all.find((x) => x.randomid === w.randomid);
     assert.ok(m, name);
     assert.equal(m.message, w.message); assert.equal(m.subject, w.subject); assert.equal(m.type, w.type);
     if (name === "image") assert.equal(m.image.length, 14000);
+    if (name === "phoneimage") assert.equal(m.image, w.image, "a 48 982-byte phone photo, over the desktop's 32 000 cap, arrives whole");
   }
   assert.ok(!all.some((x) => x.randomid === JSON.parse(blobOf("notme").wire).randomid));
   assert.equal(svc.store.metaGet("pa:" + V.peer.publicId), "0x" + "ab".repeat(32), "the pay address is learned from the signed messages");
-  assert.equal(heard.length, 1); assert.equal(heard[0].count, 3); assert.equal(heard[0].name, "Peer");
+  assert.equal(heard.length, 1); assert.equal(heard[0].count, 4); assert.equal(heard[0].name, "Peer");
 });
 test("thread keys, scan depths, payaddr learning and the stored row match the desktop's own functions", () => {
   const h = host({ node: FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME }), db: MiniSQL.create() });
@@ -447,4 +448,26 @@ test("archive, delete a thread, contacts (add from a share string, rename, remov
   assert.equal(me.engine.contacts().length, 0);
   assert.equal((await p(me.engine.setTheme, "dark")).theme, "dark");
   assert.equal((await p(me.engine.setTheme, "anything")).theme, "light");
+});
+
+// ---------------------------------------------------------------- photos
+test("a photo as big as the phone sends (sealed just under 49 000 bytes) goes through the MDS command path and arrives whole", async () => {
+  const chain = FakeNode.chain();
+  const meNode = FakeNode.node({ chain, seed: SEED_ME });
+  const me = host({ node: meNode, db: MiniSQL.create(), page: true });
+  const peer = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  await boot(me); await boot(peer);
+  const img = JSON.parse(blobOf("phoneimage").wire).image;
+  await p(me.engine.sendMessage, V.peer.publicId, { message: "", subject: "", type: "image", image: img });
+  const command = meNode.log.find((c) => c.startsWith("send "));
+  const sealedBytes = (/"99":"0x([0-9a-f]+)"/.exec(command)[1].length) / 2;
+  assert.ok(sealedBytes > 48000 && sealedBytes <= 49000, "sealed " + sealedBytes);
+  assert.ok(command.length < 100000, "under AX.mds.cmd's 100 000-character guard: " + command.length);
+  chain.tip++;
+  assert.equal(await done(peer.engine.tick), 1);
+  const got = peer.store.all()[0];
+  assert.equal(got.type, "image"); assert.equal(got.image, img);
+  // one character more than fits is refused before anything is signed
+  await assert.rejects(p(me.engine.sendMessage, V.peer.publicId, { message: "", type: "image", image: img + "A".repeat(40) }), /too large/);
+  assert.equal(chain.mail.length, 1);
 });
