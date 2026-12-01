@@ -23,6 +23,8 @@ function page(node, db) {
   const html = read("index.html").replace(/<script[^>]*><\/script>/g, "");
   const dom = new JSDOM(html, { runScripts: "outside-only", pretendToBeVisual: true, url: "https://127.0.0.1:9003/0x00/index.html" });
   const w = dom.window, sent = [];
+  if (!w.crypto || !w.crypto.subtle) Object.defineProperty(w, "crypto", { value: require("node:crypto").webcrypto });   // the WebView has WebCrypto
+  if (!w.TextEncoder) { w.TextEncoder = TextEncoder; w.TextDecoder = TextDecoder; }
   let main = null;
   const later = (cb, r) => setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 1);
   w.MDS = {
@@ -236,4 +238,62 @@ test("Send funds from the verbatim panel: auto-filled address, Review, confirm, 
   assert.ok(pg.$(".mm-dlg").textContent.includes(chain.payments[0].txpowid), "the WHOLE tx id is shown");
   assert.equal(chain.mail.length, 1, "and the receipt");
   pg.dom.window.close();
+});
+
+test("backup interop with the desktop's own mailbackup.js, both ways; the restored identity is kept sealed and survives a reload", async (t) => {
+  const os = require("node:os"), fs = require("node:fs");
+  const DONOR = process.env.DESKTOP_DONOR || path.join(os.homedir(), "Projects/minima/_worktrees/pd-atomix-0.20.06");
+  if (!fs.existsSync(path.join(DONOR, "node_modules/libsodium-wrappers"))) return t.skip("donor not on disk");
+  require(path.join(DONOR, "renderer/i18n.js"));
+  const deskBackup = require(path.join(DONOR, "main/mailbackup.js")), mc = require(path.join(DONOR, "main/mailcrypto.js"));
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  const sealedSubject = V.sealed.find((x) => x.name === "subject");
+  chain.mail.push({ coinid: "0x5", address: "0x434841494E4D41494C", amount: "0.000000001", tokenid: "0x00", created: String(chain.tip), state: [{ port: 99, data: "0x" + sealedSubject.blob }] });
+  chain.tip++; await done(svc.engine.tick);
+  const pg = page(node, db);
+  let captured = null;
+  pg.w.Blob = function (parts) { captured = parts.join(""); };
+  pg.w.URL.createObjectURL = () => "blob:x"; pg.w.URL.revokeObjectURL = () => {};
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  // 1. MiniDapp -> desktop
+  const said = await pg.w.MMShell.api.mailExportBackup("correct horse battery");
+  assert.match(said, /^minimamail-backup\.json/);
+  const root = JSON.parse(deskBackup.decrypt("correct horse battery", captured).toString("utf8"));
+  const meDesk = await mc.deriveIdentity(V.seeds.me);
+  assert.equal("0x" + root.identity.boxPk + root.identity.signPk, V.me.publicId);
+  assert.equal(root.identity.boxSk, Buffer.from(meDesk.boxSk).toString("hex"), "the desktop reads the same private keys");
+  assert.equal(root.messages.find((m) => m.message === "Thursday?").subject, "Lunch", "subjects included, as the phone writes them");
+  await assert.rejects(pg.w.MMShell.api.mailExportBackup("pässword"), /ASCII/);
+  // 2. desktop -> MiniDapp: a DIFFERENT identity
+  const other = await mc.deriveIdentity("0x" + "33".repeat(32));
+  const hexk = (u) => Buffer.from(u).toString("hex");
+  const h = svc.MM.engine.threadKey(other.publicId, V.peer.publicId, "Plans");
+  const deskRoot = { identity: { boxPk: hexk(other.boxPk), boxSk: hexk(other.boxSk), signPk: hexk(other.signPk), signSk: hexk(other.signSk) }, name: "Restored",
+    contacts: [{ name: "Peer", key: V.peer.publicId, payaddr: "0x" + "cf".repeat(32) }],
+    messages: [{ hashref: h, fromname: "", from: V.peer.publicId, to: other.publicId, subject: "Plans", message: "from the backup", randomid: "d4".repeat(32),
+      incoming: true, read: false, date: 1767225600000, status: "received", type: "text" }] };
+  const container = deskBackup.encrypt("another passphrase", Buffer.from(JSON.stringify(deskRoot)));
+  await assert.rejects(pg.w.MMShell.api.mailImportBackup("wrong passphrase", container), /Wrong passphrase/);
+  const bad = JSON.parse(JSON.stringify(deskRoot)); bad.identity.signPk = hexk(meDesk.signPk);
+  await assert.rejects(pg.w.MMShell.api.mailImportBackup("another passphrase", deskBackup.encrypt("another passphrase", Buffer.from(JSON.stringify(bad)))), /inconsistent/);
+  const id = await pg.w.MMShell.api.mailImportBackup("another passphrase", container);
+  assert.equal(id.publicId, other.publicId); assert.equal(id.name, "Restored");
+  assert.ok(pg.sent.some((m) => m.mm === "reboot"), "service.js is told to take the restored identity up");
+  const th = await pg.w.MMShell.api.mailThreads();
+  assert.equal(th.length, 1); assert.equal(th[0].subject, "Plans");
+  assert.equal((await pg.w.MMShell.api.mailContacts())[0].publicId, V.peer.publicId);
+  assert.ok(!db.log.join("\n").toLowerCase().includes(hexk(other.boxSk)) && !db.log.join("\n").toLowerCase().includes(hexk(other.signSk).slice(0, 64)), "no private key in clear in the database");
+  // 3. a reload, and the service, come back to the restored identity from the sealed keystore
+  pg.dom.window.close();
+  svc.engine.dropKeys("restore");
+  await p(svc.engine.boot);
+  assert.equal(svc.engine.myIdentity().publicId, other.publicId);
+  const pg2 = page(node, db);
+  pg2.fire({ event: "inited" });
+  assert.ok(await until(() => pg2.$(".mm-self") && pg2.$(".mm-self").textContent.includes(svc.MM.addr.phrase(other.publicId))));
+  pg2.dom.window.close();
 });

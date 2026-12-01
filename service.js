@@ -78,6 +78,7 @@ MDS.init(function (msg) {
             if (m.mm === 'scan') SVC.engine.scan(function () { SVC.dirty = false; tell('changed'); });
             else if (m.mm === 'backfill') SVC.engine.backfillNow(function () { tell('changed'); });
             else if (m.mm === 'renew') SVC.engine.renewNow(function () { tell('changed'); });
+            else if (m.mm === 'reboot') { SVC.engine.dropKeys('restore'); SVC.booted = false; svcBoot(); }   // the page restored an identity
         }
     } catch (e) {
         svcLog('MM-E-EVENT ' + (msg && msg.event));

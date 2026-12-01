@@ -51,7 +51,11 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   sent" after ten minutes. Retry re-posts the same message id, so the recipient keeps one copy.
 - **Six words are 66 bits.** A key known only from a beacon, or only from mail it sent, must have its WHOLE key
   confirmed before the first send and before it is saved as a contact.
-- **Not in this version:** backup / restore, translations (zh / ru / uk), and QR camera scanning (paste
+- **Backup / restore** uses the container shared with the phone and the desktop (PBKDF2-SHA256 120 000 + AES-256-GCM,
+  ASCII passphrase). The file holds the PRIVATE keys. A restored identity takes precedence over the seed-derived one, as
+  on the phone; it is kept sealed (nacl secretbox) under a key derived from the node seed, never in clear in the
+  database. Whether the phone WebView lets the page download and pick files is a live-node check.
+- **Not in this version:** translations (zh / ru / uk), and QR camera scanning (paste
   instead).
 
 ## Build and test
