@@ -24,7 +24,7 @@ MDS.load('lib/sendpin.js');
 MDS.load('lib/mailstore.js');
 MDS.load('lib/mailengine.js');
 
-var SVC = { booted: false, booting: false, engine: null, dirty: false };
+var SVC = { booted: false, booting: false, bootStart: 0, engine: null, dirty: false };
 
 function svcLog(s) { MDS.log('[minimamail] ' + s); }
 function tell(what) { MDS.comms.solo(JSON.stringify({ mm: what, from: 'service' })); }
@@ -42,15 +42,17 @@ function svcEngine() {
 }
 
 function svcBoot() {
-    if (SVC.booted || SVC.booting) return;
-    SVC.booting = true;
-    svcEngine().boot(function (err) {
+    if (SVC.booted) return;
+    if (SVC.booting && Date.now() - SVC.bootStart < 120000) return;   // a boot that threw or never answered is retried
+    SVC.booting = true; SVC.bootStart = Date.now();
+    try { svcEngine().boot(svcBooted); } catch (e) { SVC.booting = false; svcLog('MM-E-BOOT'); }
+}
+function svcBooted(err) {
         SVC.booting = false;
         if (err) { svcLog('MM-W-BOOT ' + (err.code || 'error')); return; }
         SVC.booted = true;
         svcLog('ready, version ' + MM.VERSION);
         svcTick();
-    });
 }
 
 /** One heartbeat; the page hears "changed" only when something did change (scan status included). */

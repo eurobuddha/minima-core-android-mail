@@ -472,6 +472,36 @@ test("a photo as big as the phone sends (sealed just under 49 000 bytes) goes th
   assert.equal(chain.mail.length, 1);
 });
 
+// ---------------------------------------------------------------- the store's queue (audit W1 / S5)
+test("store queue: a throwing callback is reported and skipped; async answers keep order; an answer that never comes is freed", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  for (const async of [false, true]) {
+    const h = host({ node, db, async });
+    await done(h.store.init);
+    const order = [];
+    await new Promise((res) => {
+      h.store.exec("SELECT `k` FROM `mm_meta`", () => { order.push(1); throw new Error("boom"); });
+      h.store.exec("SELECT `k` FROM `mm_meta`", () => order.push(2));
+      h.store.exec("SELECT `k` FROM `mm_meta`", () => { order.push(3); res(); });
+    });
+    assert.deepEqual(order, [1, 2, 3]);
+    assert.ok(h.logs.includes("MM-E-SQLCB"));
+    assert.ok(h.store._idle());
+  }
+  // a statement whose answer never comes: the watchdog frees the queue after 5 minutes
+  let hold = false;
+  const stuck = host({ node, db });
+  const st = stuck.MM.store.create((q, cb) => { if (hold && /mm_contact/.test(q)) return; cb(db.sql(q)); }, () => {});
+  await done(st.init.bind(null));
+  hold = true;
+  st.exec("SELECT * FROM `mm_contact`", () => {});
+  let ran = false; st.exec("SELECT `k` FROM `mm_meta`", () => { ran = true; });
+  assert.equal(ran, false);
+  assert.equal(st.watchdog(Date.now() + 60000), false, "not before five minutes");
+  assert.equal(st.watchdog(Date.now() + 6 * 60000), true);
+  assert.equal(ran, true);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
