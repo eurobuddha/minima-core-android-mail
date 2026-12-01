@@ -1129,6 +1129,7 @@ test("P1: an intent the chain does not show stays unknown — never 'not paid' b
   await p(page.engine.decidePayment, m.hashref, m.randomid, false);
   assert.equal(page.engine.openPayments().length, 0);
   assert.equal(page.store.metaGet("paychecked:" + m.randomid).paid, false, "the owner's choice is recorded");
+  assert.equal(page.store.getMessage(m.hashref, m.randomid).ps, "checked-notpaid", "and the row is kept");
 });
 test("P4: a queued payment approved while the service had no keys is reconciled later: paid, one receipt; a denied one stays unknown", async () => {
   const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
@@ -1257,6 +1258,28 @@ test("A2: one transaction verifies ONE receipt, forever: junk claims cannot evic
   assert.equal(await p(fresh.engine.payCheck, first.txpowid, first.tokenid, first.amount, first.randomid), "received");
   assert.equal(await p(fresh.engine.payCheck, second.txpowid, second.tokenid, second.amount, second.randomid), "unverified");
   assert.ok(fresh.store.metaKeys("payclaim:").length <= 2000);
+});
+
+test("A3: 'not paid' is refused while the payment is still in flight; a checked-not-paid row is kept and flips to paid when the chain shows it", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true, holdSends: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  await p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", "").catch(() => {});
+  const open = page.engine.openPayments(V.peer.publicId);
+  await assert.rejects(p(page.engine.decidePayment, open[0].hashref, open[0].randomid, false), (e) => e.code === "not-unknown");
+  assert.equal(page.store.all().filter((x) => x.type === "payment").length, 1, "the only record is kept");
+  // even an UNKNOWN one cannot be checked off while a signing command is outstanding
+  page.store.setStatus(open[0].hashref, open[0].randomid, { ps: "unknown" });
+  await assert.rejects(p(page.engine.decidePayment, open[0].hashref, open[0].randomid, false), (e) => e.code === "signing");
+  page.engine.releaseLease();
+  await p(page.engine.decidePayment, open[0].hashref, open[0].randomid, false);
+  assert.equal(page.store.getMessage(open[0].hashref, open[0].randomid).ps, "checked-notpaid");
+  const shown = page.engine.thread(open[0].hashref)[0];
+  assert.match(shown.message, /marked this payment as NOT paid.*To 0x(cf){32}: 3 Minima/);
+  // the money had in fact moved: the service finds it and records it paid, with one receipt
+  chain.tip++; await done(svc.engine.tick); await done(page.store.refresh);
+  assert.equal(page.store.getMessage(open[0].hashref, open[0].randomid).ps, "paid");
+  assert.equal(chain.mail.length, 1);
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
