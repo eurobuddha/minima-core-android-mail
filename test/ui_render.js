@@ -104,3 +104,22 @@ test("the verbatim desktop panel renders, receives, opens a thread, replies, and
   assert.ok(await until(() => pg.sent.some((m) => m.mm === "scan" && m.from === "page")));
   pg.dom.window.close();
 });
+
+test("Outbox: a failed send shows Retry and Delete; Retry posts it and it moves to Sent", async () => {
+  const chain = FakeNode.chain();
+  const node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mm-dlg .mm-dcancel")));
+  pg.$(".mm-dlg .mm-dcancel").click();                  // "Don't publish"
+  node.failSend = "Insufficient funds";
+  await pg.w.MMShell.api.mailSend(V.peer.publicId, { message: "will fail" }).catch(() => {});
+  node.failSend = null;
+  pg.w.MailPanel._open("outbox");
+  assert.ok(await until(() => pg.$("[data-retry]") && pg.$("[data-discard]")), "Retry and Delete offered");
+  pg.$("[data-retry]").click();
+  assert.ok(await until(() => chain.mail.length === 1), "re-posted");
+  pg.w.MailPanel._open("sent");
+  assert.ok(await until(() => pg.$(".mm-srow .mm-stat") && /On-chain/.test(pg.$(".mm-srow .mm-stat").textContent)), "in Sent, on-chain");
+  pg.dom.window.close();
+});

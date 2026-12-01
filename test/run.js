@@ -373,3 +373,78 @@ test("a contact's card can be relayed once it is found on chain; a stranger's ca
   await p(mePage.engine.setPublication, V.peer.publicId, true);
   assert.equal(mePage.engine.contacts()[0].published, true);
 });
+
+// ---------------------------------------------------------------- Outbox / Retry / Delete, archive, contacts, name, theme
+test("Retry re-posts a failed message with the SAME randomid; the recipient keeps one copy", async () => {
+  const chain = FakeNode.chain();
+  const meNode = FakeNode.node({ chain, seed: SEED_ME });
+  const page = host({ node: meNode, db: MiniSQL.create(), page: true });
+  await boot(page);
+  meNode.failSend = "Insufficient funds";
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "again", subject: "S" }));
+  const m = page.engine.outbox()[0];
+  assert.equal(m.status, "failed");
+  meNode.failSend = null;
+  assert.equal(await p(page.engine.retrySend, m.hashref, m.randomid), true);
+  assert.equal(page.engine.outbox().length, 0);
+  assert.equal(page.engine.sent()[0].randomid, m.randomid);
+  // the same coin twice (a retry of a send that did land) is one message on the other side
+  chain.mail.push(JSON.parse(JSON.stringify(chain.mail[0])));
+  chain.mail[1].coinid = "0x" + "99".repeat(32);
+  const peer = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  await boot(peer);
+  chain.tip++;
+  assert.equal(await done(peer.engine.tick), 1);
+  assert.equal(peer.store.all().length, 1);
+});
+test("Retry refuses a row that is no longer failed in SQL (another context moved it) and posts nothing", async () => {
+  const { page, svc, me, chain } = pair();
+  await boot(page); await boot(svc);
+  me.failSend = "nope";
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }));
+  me.failSend = null;
+  const m = page.engine.outbox()[0];
+  await done(svc.store.refresh);
+  svc.store.deleteFailed(m.hashref, m.randomid);        // Delete ran in the other context; this page's mirror still shows it
+  await assert.rejects(p(page.engine.retrySend, m.hashref, m.randomid), /no longer in the Outbox/);
+  assert.equal(chain.mail.length, 0);
+  await assert.rejects(p(page.engine.retrySend, "00".repeat(32), "nothing"), /no longer in the Outbox/);
+});
+test("Delete takes only an outgoing, failed, non-payment message", async () => {
+  const { page, me } = pair();
+  await boot(page);
+  me.failSend = "nope";
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }));
+  const m = page.engine.outbox()[0];
+  page.store.addMessage(Object.assign({}, m, { randomid: "pay1", type: "payment", status: "failed" }));
+  await assert.rejects(p(page.engine.discardFailed, m.hashref, "pay1"), /Only a message that failed/);
+  assert.equal(await p(page.engine.discardFailed, m.hashref, m.randomid), true);
+  assert.equal(page.engine.outbox().length, 1, "the payment row stays");
+});
+test("archive, delete a thread, contacts (add from a share string, rename, remove), display name and theme", async () => {
+  const chain = FakeNode.chain();
+  const peer = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  const me = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
+  await boot(peer); await boot(me);
+  await p(me.engine.setName, "Barry");
+  const sent = await p(me.engine.sendMessage, V.peer.publicId, { message: "named" });
+  chain.tip++; await done(peer.engine.tick);
+  assert.equal(peer.store.all()[0].fromname, "Barry", "the name travels on the wire");
+  await p(me.engine.setArchived, sent.hashref, true);
+  assert.equal(me.engine.threads().length, 0); assert.equal(me.engine.archivedThreads().length, 1);
+  await p(me.engine.setArchived, sent.hashref, false);
+  assert.equal(me.engine.threads().length, 1);
+  await p(me.engine.deleteThread, sent.hashref);
+  assert.equal(me.engine.threads().length, 0);
+  const payaddr = "Mx" + "B".repeat(60);
+  await p(me.engine.addContact, V.peer.publicId + "|" + payaddr, "Peer");
+  assert.equal(me.engine.contacts()[0].username, "Peer");
+  assert.equal(me.engine.contacts()[0].words, V.peer.phrase);
+  assert.equal(me.store.metaGet("pa:" + V.peer.publicId), payaddr);
+  await p(me.engine.renameContact, V.peer.publicId, "  Pat  ");
+  assert.equal(me.engine.contacts()[0].username, "Pat");
+  await p(me.engine.removeContact, V.peer.publicId);
+  assert.equal(me.engine.contacts().length, 0);
+  assert.equal((await p(me.engine.setTheme, "dark")).theme, "dark");
+  assert.equal((await p(me.engine.setTheme, "anything")).theme, "light");
+});
