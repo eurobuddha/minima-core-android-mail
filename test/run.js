@@ -1172,6 +1172,18 @@ test("eviction never drops a payment row or an unresolved intent", async () => {
   assert.equal(h.store.all().filter((m) => m.type !== "payment").length, 2);
 });
 
+test("re-audit adv.cjs E: an MDS_PENDING decision for an UNKNOWN uid sends no receipt and moves nothing", async () => {
+  const { page, svc, me, chain } = pair();
+  await boot(svc); await boot(page);
+  me.queueSends = true;
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1", "0x00", "Minima", "", ""), (e) => e.code === "pending");
+  me.queueSends = false;
+  await done(svc.engine.onPending, { uid: "0xDEAD", accept: true, status: true, result: { response: { txpowid: "0x" + "11".repeat(32) } } });
+  assert.equal(chain.mail.length, 0); assert.equal(chain.payments.length, 0);
+  await done(page.store.refresh);
+  assert.equal(page.store.all().find((m) => m.type === "payment").ps, "queued", "the real intent is untouched");
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");

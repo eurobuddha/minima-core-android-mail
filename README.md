@@ -46,6 +46,22 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   - the vendored crypto's own intermediates;
   - the ephemeral key of each seal;
   - the long-term keys while the app runs.
+- **Payments.** A payment is recorded as an intent BEFORE the money moves.
+  - If the node's answer is lost, it shows as "Payment outcome unknown". It is never retried and never deletable.
+  - The service resolves it to paid only when the node's own history shows the transaction. Only the owner, or the node's
+    own denial in the Pending list, can say "not paid".
+  - Send funds to the same peer first asks the owner to check.
+  - A received payment shows "Received" only when all of these hold:
+    - it is at least 3 blocks deep;
+    - it pays an address this wallet handed to THAT sender (each correspondent gets its own `newaddress`);
+    - it is not the wallet's own spend;
+    - it is not claimed by an earlier message.
+
+    Anything else reads "Payment claimed — not verified".
+  - A pay address is learned only from a peer's signed message with a newer signed date. Addresses from a pasted link or a
+    backup are labelled as such.
+  - Pay-address requests are answered automatically only for contacts and people you have written to (limits kept in the
+    database). A stranger's request is shown, and adding them as a contact answers it.
 - **What "Confirmed" means.** A message is "Confirmed" only when its own coin is seen on chain. Before that it is "Sent —
   waiting to see it on chain". A send left posting by a closed page becomes "Not seen on chain — it may not have been
   sent" after ten minutes. Retry re-posts the same message id, so the recipient keeps one copy.
