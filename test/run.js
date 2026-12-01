@@ -1574,6 +1574,22 @@ test("I1: an assignment that cannot be stored, or a stored one that is not an ad
   assert.equal(chain.mail.length, 0, "a stored value that is not an address never goes on the wire");
 });
 
+test("I2: the check-off is refused when the lease row cannot be read", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true });
+  await boot(page);
+  const H = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), old = Date.now() - 20 * 60000, rid = "7e".repeat(32);
+  await p(page.store.addMessage, { hashref: H, randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false, read: true, date: old,
+    status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00", tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "unknown", postingSince: old, message: "" });
+  const realSql = page.MDS.sql;
+  page.MDS.sql = (q, cb) => (/^SELECT \* FROM `mm_lease`/.test(q) ? cb({ status: false, pending: false, error: "no reply from the node" }) : realSql(q, cb));
+  try {
+    await assert.rejects(p(page.engine.decidePayment, H, rid, false), (e) => e.code === "lease-unread");
+  } finally { page.MDS.sql = realSql; }
+  assert.equal(page.store.getMessage(H, rid).ps, "unknown");
+  await p(page.engine.decidePayment, H, rid, false);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
