@@ -8,6 +8,12 @@ const assert = require("node:assert");
 const fs = require("node:fs"), path = require("node:path");
 const { ROOT, read, MiniSQL, FakeNode, host, releaseAll, p, done, said, vectors: V } = require("./harness");
 test.afterEach(() => releaseAll());   // a failed test never leaves a lease heartbeat running (it hung the run)
+/** The page is gone (pagehide) while its send is outstanding: its mark stays until the observation path clears it (C1, W4b). */
+async function pageGone(h) {
+  h.engine.releaseLease();
+  const t0 = Date.now();
+  for (let i = 0; i <= 5; i++) await new Promise((r) => h.store.leaseObserve(120000, r, t0 + i * 60000));
+}
 
 const SEED_ME = V.seeds.me, SEED_PEER = V.seeds.peer;
 function boot(h) { return p(h.engine.boot); }
@@ -1112,7 +1118,7 @@ test("P1: the service finds the payment in the node's history, marks it paid and
   const page = host({ node, db, page: true, holdSends: true }), svc = host({ node, db });
   await boot(page); await boot(svc);
   await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2", "0x00", "Minima", "", ""));
-  page.engine.releaseLease();
+  await pageGone(page);
   chain.tip++; await done(svc.engine.tick);
   await done(page.store.refresh);
   const m = page.store.all().find((x) => x.type === "payment");
@@ -1282,7 +1288,7 @@ test("A3: 'not paid' is refused while the payment is still in flight; a checked-
   // even an UNKNOWN one cannot be checked off while a signing command is outstanding
   page.store.setStatus(open[0].hashref, open[0].randomid, { ps: "unknown" });
   await assert.rejects(p(page.engine.decidePayment, open[0].hashref, open[0].randomid, false), (e) => e.code === "signing");
-  page.engine.releaseLease();
+  await pageGone(page);
   await p(page.engine.decidePayment, open[0].hashref, open[0].randomid, false);
   assert.equal(page.store.getMessage(open[0].hashref, open[0].randomid).ps, "checked-notpaid");
   const shown = page.engine.thread(open[0].hashref)[0];
@@ -1468,6 +1474,25 @@ test("ensureAddr: two contexts with stale views never give one peer two addresse
   await done(page.store.refresh); await done(svc.store.refresh);
   assert.equal(page.store.metaGet("myaddr:" + V.peer.publicId), A);
   assert.equal(svc.store.metaGet("myaddr:" + V.peer.publicId), A);
+});
+
+test("W4b: a page closed with its send still outstanding keeps the signing mark (no bypass by reload); the heartbeat stops; observation clears it", async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true, holdSends: true });
+  await boot(page);
+  await p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", "").catch(() => {});
+  page.engine.releaseLease();                                  // pagehide
+  const l1 = await new Promise((r) => page.store.leaseRead(r));
+  assert.ok(l1.owner && l1.signing > 0, "the mark stays");
+  await sleep(60);
+  assert.equal((await new Promise((r) => page.store.leaseRead(r))).ts, l1.ts, "no heartbeat after the page went");
+  const reload = host({ node, db, page: true }); await boot(reload);
+  const m = reload.engine.openPayments(V.peer.publicId)[0];
+  reload.store.setStatus(m.hashref, m.randomid, { ps: "unknown" });
+  await assert.rejects(p(reload.engine.decidePayment, m.hashref, m.randomid, false), (e) => e.code === "signing", "a reload cannot bypass the hold");
+  await pageGone(reload);
+  await p(reload.engine.decidePayment, m.hashref, m.randomid, false);
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
