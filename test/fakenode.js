@@ -13,7 +13,7 @@
   function node(opts) {
     var ch = opts.chain, log = [];
     var self = {
-      log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0,
+      log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0, pendingUids: {},
       walletCoins: opts.walletCoins || [
         { coinid: '0x' + rep('c1', 32), address: '0x' + rep('a1', 32), amount: '5', tokenid: '0x00' },
         { coinid: '0x' + rep('c2', 32), address: '0x' + rep('a2', 32), amount: '0.5', tokenid: '0x00' },
@@ -22,6 +22,20 @@
       signable: opts.signable || ['0x' + rep('a1', 32), '0x' + rep('a2', 32)],
       cmd: function (command, cb) { log.push(command); var r = answer(command); if (cb) cb(r); return r; }
     };
+    /** READ trust: the command goes to the node's Pending list (CommandRunner) under a fresh uid. */
+    function queued(c) {
+      ch.puid = (ch.puid || 0) + 1;
+      var uid = '0x' + ('0000' + ch.puid.toString(16)).slice(-4) + 'AB';
+      self.pendingUids[uid] = c;
+      return { status: false, pending: true, pendinguid: uid, error: 'This command needs to be confirmed and is now pending..' };
+    }
+    /** The owner approves (the command runs as 0x00) or denies it; returns the MDS_PENDING event data. */
+    self.decide = function (uid, accept) {
+      var c = self.pendingUids[uid]; delete self.pendingUids[uid];
+      if (!accept) return { uid: uid, accept: false, status: false, result: {} };
+      var w = self.writemode; self.writemode = true; var r = answer(c); self.writemode = w;
+      return { uid: uid, accept: true, status: r.status, result: r };
+    };
     function rep(s, n) { var o = ''; for (var i = 0; i < n; i++) o += s; return o; }
     function ok(response) { return { status: true, pending: false, response: response }; }
     function param(c, name) { var m = new RegExp('(?:^| )' + name + ':(\\S+)').exec(c); return m ? m[1] : null; }
@@ -29,8 +43,9 @@
       var verb = c.split(' ')[0];
       if (verb === 'checkmode') return ok({ writemode: self.writemode, dblocked: self.locked });
       if (verb === 'random') { ch.rnd = (ch.rnd || 0) + 1; var hx = ('00000000' + ch.rnd.toString(16)).slice(-8); return ok({ random: '0x' + rep(hx, 16) }); }   // distinct entropy per call, like a node
+      if (verb === 'checkpending') return ok({ pending: !!self.pendingUids[param(c, 'uid')] });
       if (verb === 'vault') {
-        if (!self.writemode) return { status: false, pending: true, pendinguid: '0x01', error: 'This command needs to be confirmed and is now pending..' };
+        if (!self.writemode) return queued(c);
         return ok({ phrase: 'DUMMY PHRASE NOT A WALLET', seed: opts.seed, locked: self.locked });
       }
       if (verb === 'getaddress') return ok({ address: opts.payaddr || ('0x' + rep('be', 32)), miniaddress: '' });
@@ -54,7 +69,7 @@
           }));
       }
       if (verb === 'send') {
-        if (!self.writemode) return { status: false, pending: true, pendinguid: '0x02', error: 'This command needs to be confirmed and is now pending..' };
+        if (!self.writemode) return queued(c);
         if (self.failSend) return { status: false, pending: false, error: self.failSend };
         var m = / state:(\{[^ ]*\})(?: |$)/.exec(c), state = m ? JSON.parse(m[1]) : {}, ports = [];
         for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: /^0x[0-9a-fA-F]+$/.test(state[k]) ? '0x' + state[k].substring(2).toUpperCase() : state[k] });

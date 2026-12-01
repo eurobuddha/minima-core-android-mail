@@ -118,8 +118,12 @@ var opened = AX.identity.openValid(peer, blob);
 var wire = opened && JSON.parse(AX.hex.utf8Decode(opened.plaintext));
 check(wire && wire.message === 'round trip under Rhino' && wire.to === V.peer.publicId && opened.fromPublicId === V.me.publicId, 'the peer identity opens it, signature valid');
 check(CH.beacons.length === 0, 'no address beacon before the one-time notice is answered');
+// the PAGE (another context, its own store on the same database) answers the notice; the service acts on the page's
+// request with a fresh view (audit S9: before 2.3.10 its stale mirror posted nothing here)
+var pageStore = MM.store.create(function (q, cb) { MDS.sql(q, cb); }, function () {});
+var pageEngine = MM.engine.create({ cmd: AX.mds.cmd, store: pageStore, host: 'page', log: function () {} });
 onServiceThread('the page answers the notice and asks for a renew', function () {
-    SVC.engine.answerPublishNotice(true, function () {});
+    pageEngine.boot(function () { pageEngine.answerPublishNotice(true, function () {}); });
     MAIN({ event: 'MDSCOMMS', data: { public: false, message: JSON.stringify({ mm: 'renew', from: 'page' }) } });
 });
 check(CH.beacons.length === 1, 'the service posts the signed card once the notice is answered');
