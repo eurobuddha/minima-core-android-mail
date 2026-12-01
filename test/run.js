@@ -1137,7 +1137,9 @@ test("P4: a queued payment approved while the service had no keys is reconciled 
   await boot(page);
   node.queueSends = true;
   await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", ""), (e) => e.code === "pending");
-  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "4", "0x00", "Minima", "", ""), (e) => e.code === "pending");
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "4", "0x00", "Minima", "", ""), (e) => e.code === "open-payment");
+  const other = "0x" + "07".padStart(128, "0"); page.store.addContact(other, "other");   // a second payment goes to someone else
+  await assert.rejects(p(page.engine.pay, other, "0x" + "cf".repeat(32), "4", "0x00", "Minima", "", ""), (e) => e.code === "pending");
   node.queueSends = false;
   const uids = Object.keys(node.pendingUids);
   node.decide(uids[0], true);                                   // approved while nobody listened
@@ -1321,6 +1323,51 @@ test("A4: the service resolves an intent only from OUR transaction, on chain, in
   h = await mk(); await intent(h, "76".repeat(32), "9", now - 60000); tx(h, "0x" + "f4".repeat(32), "9", now - 30000, true); tx(h, "0x" + "f5".repeat(32), "9", now - 20000, true);
   h.chain.tip++; await done(h.svc.engine.tick);
   assert.equal(await ps(h, "76".repeat(32)), "intent"); assert.equal(h.chain.mail.length, 0);
+});
+
+test("INFO: engine.pay itself refuses while a payment to that peer is open, whoever calls it", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true, holdSends: true });
+  await boot(page);
+  await p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", "").catch(() => {});
+  page.engine.releaseLease();
+  await assert.rejects(p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", ""), (e) => e.code === "open-payment");
+  assert.equal(page.store.all().filter((x) => x.type === "payment").length, 1);
+});
+test("INFO: a paid row's receipt is posted once even when the service and a page with a stale view both try", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  const t = Date.now();
+  await p(page.store.addMessage, { hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "78".repeat(32), frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: t, status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00",
+    tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "paid", txpowid: "0x" + "ee".repeat(32), postingSince: t, message: "" });
+  await done(svc.store.refresh);
+  await p(svc.engine.reconcilePayments);
+  await p(page.engine.reconcilePayments);              // the page's mirror still shows no receipt posted
+  assert.equal(chain.mail.length, 1, "one receipt");
+});
+test("INFO: a stranger's held pay-address requests are bounded (oldest dropped)", async () => {
+  const t = twoNodes();
+  await boot(t.peerPage); await boot(t.meSvc); await boot(t.mePage);
+  for (let i = 0; i < 205; i++) t.meSvc.store.metaSet("payreq:0x" + i.toString(16).padStart(128, "0"), { at: Date.now() - 100000 + i });
+  await p(t.peerPage.engine.requestPayaddr, V.me.publicId);
+  t.chain.tip++; await done(t.meSvc.engine.tick);
+  assert.ok(t.meSvc.store.metaKeys("payreq:").length <= 200);
+  assert.ok(t.meSvc.store.metaGet("payreq:" + V.peer.publicId), "the newest is kept");
+});
+test("INFO: one unanswered checkmode is asked again before the keys are dropped", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true });
+  await boot(page);
+  const real = node.cmd; let dropped = 1;
+  node.cmd = (c) => (/^checkmode/.test(c) && dropped-- > 0 ? null : real(c));
+  await p(page.engine.sendMessage, V.peer.publicId, { message: "still here" });
+  assert.ok(page.engine.ready(), "keys kept");
+  node.cmd = (c) => (/^checkmode/.test(c) ? null : real(c));
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "trust");
+  assert.ok(!page.engine.ready(), "two in a row: fail closed");
+  node.cmd = real;
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
