@@ -1558,6 +1558,22 @@ test("W3: a fence read-back that took over 60 s, or ran backwards, is not proof:
   }
 });
 
+test("I1: an assignment that cannot be stored, or a stored one that is not an address, fails the send: never another address", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true });
+  await boot(page);
+  const realSql = page.MDS.sql;
+  page.MDS.sql = (q, cb) => (/^INSERT INTO `mm_meta`/.test(q) && q.includes("'myaddr:") ? cb({ status: false, pending: false, error: "disk full" }) : realSql(q, cb));
+  try {
+    await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "hi" }), (e) => e.code === "MM-E-ADDR");
+  } finally { page.MDS.sql = realSql; }
+  assert.equal(chain.mail.length, 0, "nothing sent");
+  assert.ok(page.logs.includes("MM-E-ADDR"), "reported");
+  page.store.metaSet("myaddr:" + V.peer.publicId, "0x1234");
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "hi" }), (e) => e.code === "MM-E-ADDR");
+  assert.equal(chain.mail.length, 0, "a stored value that is not an address never goes on the wire");
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
