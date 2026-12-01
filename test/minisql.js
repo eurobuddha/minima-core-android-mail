@@ -137,9 +137,13 @@
       throw new Error('unsupported statement ' + verb);
     }
 
+    var faults = [];
     return {
+      /** failNext(regexp): the next statement matching it fails as H2 would on a full or broken database. */
+      failNext: function (re) { faults.push(re); },
       sql: function (s) {
         log.push(s);
+        for (var f = 0; f < faults.length; f++) if (faults[f].test(s)) { faults.splice(f, 1); return { status: false, error: 'org.h2.jdbc.JdbcSQLException: General error' }; }
         try { var r = run(s); return r; } catch (e) { return { status: false, error: 'org.h2.jdbc.JdbcSQLException: ' + e.message }; }
       },
       tables: tables,

@@ -201,8 +201,9 @@ test("store: dedupe, refresh across contexts, deleteFailed rules, conditional st
   await done(a.store.init); await done(b.store.init);
   const row = (rid, extra) => Object.assign({ hashref: "ab".repeat(32), randomid: rid, frompublickey: V.me.publicId, topublickey: V.peer.publicId, incoming: false,
     read: true, date: 5, status: "failed", sentblock: 0, type: "text", message: "it's \"quoted\" ' text" }, extra || {});
-  assert.equal(a.store.addMessage(row("r1")), true);
-  assert.equal(a.store.addMessage(row("r1")), false, "same hashref|randomid");
+  assert.equal(await p(a.store.addMessage, row("r1")), true);
+  assert.equal(await p(a.store.addMessage, row("r1")), false, "same hashref|randomid");
+  assert.equal(await p(b.store.addMessage, row("r1")), false, "stored by the other context: a duplicate key, not an error");
   a.store.addMessage(row("r2", { type: "payment" }));
   a.store.addMessage(row("r3", { incoming: true, status: "received" }));
   a.store.addMessage(row("r4", { status: "sent" }));
@@ -500,6 +501,26 @@ test("store queue: a throwing callback is reported and skipped; async answers ke
   assert.equal(st.watchdog(Date.now() + 60000), false, "not before five minutes");
   assert.equal(st.watchdog(Date.now() + 6 * 60000), true);
   assert.equal(ran, true);
+});
+
+// ---------------------------------------------------------------- write first, then act (audit S3)
+test("a failed outgoing INSERT sends nothing; a failed incoming INSERT does not move the cursor and is retried", async () => {
+  const { page, svc, db, chain } = pair();
+  await boot(page); await boot(svc);
+  db.failNext(/^INSERT INTO `mm_msg`/);
+  await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "MM-E-SAVE");
+  assert.equal(chain.mail.length, 0, "nothing reached the chain");
+  assert.equal(db.sql("SELECT `hashref` FROM `mm_msg`").rows.length, 0);
+  // incoming
+  chain.tip = 1100; coin(chain, blobOf("text").blob);
+  db.failNext(/^INSERT INTO `mm_msg`/);
+  await done(svc.engine.tick);
+  assert.equal(db.sql("SELECT `hashref` FROM `mm_msg`").rows.length, 0);
+  assert.notEqual(svc.store.metaGet("scanned_tip_block"), 1100, "the cursor did not pass the unstored message");
+  chain.tip = 1101;
+  await done(svc.engine.tick);
+  assert.equal(db.sql("SELECT `hashref` FROM `mm_msg`").rows.length, 1, "stored on the next pass");
+  assert.equal(svc.store.metaGet("scanned_tip_block"), 1101);
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
