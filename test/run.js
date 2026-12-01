@@ -1228,6 +1228,37 @@ test("A1: on an address shared by two peers, a claim on the same transaction by 
     assert.equal(await p(vPage.engine.payCheck, m.txpowid, m.tokenid, m.amount, m.randomid), "unverified", "contested");
 });
 
+test("A2: one transaction verifies ONE receipt, forever: junk claims cannot evict it, and the verdict lives on the row", async () => {
+  const chain = FakeNode.chain();
+  const vNode = FakeNode.node({ chain, seed: SEED_ME }), vdb = MiniSQL.create();
+  const vSvc = host({ node: vNode, db: vdb }), vPage = host({ node: vNode, db: vdb, page: true });
+  const payer = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create(), page: true });
+  await boot(vSvc); await boot(vPage); await boot(payer);
+  await p(vPage.engine.sendMessage, V.peer.publicId, { message: "hi" });
+  const handed = vPage.store.metaGet("myaddr:" + V.peer.publicId);
+  const txid = "0x" + "5b".repeat(32);
+  chain.txpows[txid] = { block: chain.tip, inputs: [{ address: "0x" + "44".repeat(32) }], outputs: [{ address: handed, tokenid: "0x00", amount: "5" }] };
+  const claim = (tx) => p(payer.engine.sendMessage, V.me.publicId, { type: "payment", message: "", amount: "5", tokenid: "0x00", tokenname: "Minima", txpowid: tx });
+  await claim(txid);
+  chain.tip += 5; await done(vSvc.engine.tick); await done(vPage.store.refresh);
+  const first = vPage.store.all().find((x) => x.incoming && x.type === "payment");
+  assert.equal(await p(vPage.engine.payCheck, first.txpowid, first.tokenid, first.amount, first.randomid), "received");
+  // the payer floods junk claims (its own), then sends a SECOND receipt for the same transaction
+  for (let i = 0; i < 600; i++) await claim("0x" + (i + 1).toString(16).padStart(64, "0"));
+  await claim(txid);
+  chain.tip += 2; for (let i = 0; i < 40; i++) await done(vSvc.engine.tick);
+  await done(vPage.store.refresh);
+  const pays = vPage.store.all().filter((x) => x.incoming && x.type === "payment");
+  for (const j of pays.filter((x) => x.txpowid !== txid)) await p(vPage.engine.payCheck, j.txpowid, j.tokenid, j.amount, j.randomid);   // 600 junk claims stored
+  const second = pays.find((x) => x.txpowid === txid && x.randomid !== first.randomid);
+  assert.ok(second);
+  assert.equal(await p(vPage.engine.payCheck, second.txpowid, second.tokenid, second.amount, second.randomid), "unverified", "the second receipt never");
+  const fresh = host({ node: vNode, db: vdb, page: true }); await boot(fresh);        // a new session: verdicts come from the rows
+  assert.equal(await p(fresh.engine.payCheck, first.txpowid, first.tokenid, first.amount, first.randomid), "received");
+  assert.equal(await p(fresh.engine.payCheck, second.txpowid, second.tokenid, second.amount, second.randomid), "unverified");
+  assert.ok(fresh.store.metaKeys("payclaim:").length <= 2000);
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
