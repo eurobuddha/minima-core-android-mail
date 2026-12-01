@@ -68,7 +68,7 @@ MDS.init(function (msg) {
         if (msg.event === 'inited') svcBoot();
         else if (msg.event === 'NEWBLOCK') { if (SVC.booted) svcTick(); else svcBoot(); }
         else if (msg.event === 'MDS_TIMER_10SECONDS') { if (SVC.booted) svcTick(); }
-        else if (msg.event === 'MDS_PENDING') { if (SVC.booted) SVC.engine.onPending(msg.data || {}, function () { tell('changed'); }); }
+        else if (msg.event === 'MDS_PENDING') { if (SVC.booted) SVC.engine.onPending(msg.data || {}, function () { tell('changed'); }); }   // messages, beacons and payments
         else if (msg.event === 'MDSCOMMS') {
             var d = msg.data || {}, m = null;
             if (d.public) return;                        // only this MiniDapp's own solo messages

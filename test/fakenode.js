@@ -7,13 +7,16 @@
  */
 (function (g) {
   'use strict';
-  function chain() { return { tip: 1000, mail: [], beacons: [], seq: 0 }; }
+  function chain() { return { tip: 1000, mail: [], beacons: [], payments: [], txpows: {}, seq: 0 }; }
 
   /** node(opts): opts.chain (shared), opts.seed, opts.writemode (default true), opts.locked, opts.payaddr, opts.walletCoins. */
   function node(opts) {
     var ch = opts.chain, log = [];
     var self = {
       log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0, pendingUids: {},
+      mine: [opts.payaddr || ('0x' + rep('be', 32))],
+      balances: [{ tokenid: '0x00', confirmed: '10', sendable: '5.5' },
+        { tokenid: '0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90', confirmed: '100', sendable: '100', token: { name: 'MxUSD', decimals: 8 } }],
       walletCoins: opts.walletCoins || [
         { coinid: '0x' + rep('c1', 32), address: '0x' + rep('a1', 32), amount: '5', tokenid: '0x00' },
         { coinid: '0x' + rep('c2', 32), address: '0x' + rep('a2', 32), amount: '0.5', tokenid: '0x00' },
@@ -50,7 +53,16 @@
       }
       if (verb === 'getaddress') return ok({ address: opts.payaddr || ('0x' + rep('be', 32)), miniaddress: '' });
       if (verb === 'block') return ok({ block: String(ch.tip) });
-      if (verb === 'checkaddress') return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: true });
+      if (verb === 'checkaddress') {
+        if (!/^(0x[0-9A-Fa-f]{64}|Mx[0-9A-Za-z]{40,80})$/.test(param(c, 'address') || '')) return { status: false, pending: false, error: 'Invalid address' };
+        return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 });
+      }
+      if (verb === 'balance') return ok(self.balances);
+      if (verb === 'txpow') {
+        var t = ch.txpows[param(c, 'onchain') || param(c, 'txpowid')];
+        if (param(c, 'onchain')) return ok({ found: !!t });
+        return t ? ok({ txpowid: param(c, 'txpowid'), body: { txn: { outputs: t.outputs } } }) : { status: false, pending: false, error: 'not found' };
+      }
       if (verb === 'coins') {
         if (param(c, 'relevant') === 'true') return ok(self.walletCoins.slice());
         var addr = param(c, 'address'), depth = Number(param(c, 'depth') || 0);
@@ -75,9 +87,13 @@
         for (var k in state) if (state.hasOwnProperty(k)) ports.push({ port: Number(k), type: 1, data: /^0x[0-9a-fA-F]+$/.test(state[k]) ? '0x' + state[k].substring(2).toUpperCase() : state[k] });
         var coin = { coinid: '0x' + (1000000 + (++ch.seq)).toString(16) + rep('0', 56), address: param(c, 'address'), amount: param(c, 'amount'),
           tokenid: param(c, 'tokenid') || '0x00', created: String(ch.tip), state: ports };
+        var txid = '0x' + ('00000000' + (++ch.seq).toString(16)).slice(-8) + rep('7e', 28);
         if (coin.address === '0x434841494E4D41494C') ch.mail.push(coin);
         else if (coin.address === '0x4D41494C4144445231') ch.beacons.push(coin);
-        return ok({ txpowid: '0x' + rep('7e', 32) });
+        else ch.payments.push({ txpowid: txid, address: coin.address, amount: coin.amount, tokenid: coin.tokenid, command: c });
+        var isTok = coin.tokenid !== '0x00';
+        ch.txpows[txid] = { outputs: [{ address: coin.address, tokenid: coin.tokenid, amount: isTok ? '0.000000001' : coin.amount, tokenamount: isTok ? coin.amount : undefined }] };
+        return ok({ txpowid: txid });
       }
       return { status: false, pending: false, error: 'fakenode: unscripted command ' + verb };
     }

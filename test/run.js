@@ -849,6 +849,112 @@ test("I2 / I3: sendBlob takes only a sealed blob; the pin names only an address 
   assert.match(me.log.filter((c) => c.startsWith("send ")).pop(), / fromaddress:0x(a2){32}$/);
 });
 
+// ---------------------------------------------------------------- payments in Minima and MxUSD (phase E)
+const MXUSD_ID = "0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90";
+function twoNodes() {
+  const chain = FakeNode.chain();
+  const meNode = FakeNode.node({ chain, seed: SEED_ME, payaddr: "0x" + "be".repeat(32) }), peerNode = FakeNode.node({ chain, seed: SEED_PEER, payaddr: "0x" + "cf".repeat(32) });
+  const meDb = MiniSQL.create(), peerDb = MiniSQL.create();
+  return { chain, meNode, peerNode, mePage: host({ node: meNode, db: meDb, page: true }), meSvc: host({ node: meNode, db: meDb }),
+    peerPage: host({ node: peerNode, db: peerDb, page: true }), peerSvc: host({ node: peerNode, db: peerDb }) };
+}
+test("pay options: Minima and MxUSD rows with the node's sendable balances", async () => {
+  const { mePage } = twoNodes();
+  await boot(mePage);
+  const opts = await p(mePage.engine.payOptions);
+  assert.deepEqual(opts.map((o) => [o.name, o.tokenid, o.balance]), [["Minima", "0x00", "5.5"], ["MxUSD", MXUSD_ID, "100"]]);
+});
+test("a Minima payment: pinned, sent once, then a receipt the peer opens; the peer's node verifies it as received", async () => {
+  const t = twoNodes();
+  for (const h of [t.mePage, t.meSvc, t.peerPage, t.peerSvc]) await boot(h);
+  const peerPay = "0x" + "cf".repeat(32);
+  const r = await p(t.mePage.engine.pay, V.peer.publicId, peerPay, "1.25", "0x00", "Minima", "for lunch", "Lunch");
+  assert.equal(r.status, "sent"); assert.ok(/^0x[0-9a-f]{64}$/.test(r.txpowid)); assert.ok(!r.receiptFailed);
+  assert.equal(t.chain.payments.length, 1, "money sent once");
+  assert.match(t.chain.payments[0].command, /^send amount:1\.25 address:0x(cf){32} tokenid:0x00 fromaddress:0x[0-9a-f]{64}$/);
+  t.chain.tip++; await done(t.peerSvc.engine.tick); await done(t.peerPage.store.refresh);
+  const got = t.peerPage.store.all().find((m) => m.type === "payment");
+  assert.equal(got.amount, "1.25"); assert.equal(got.tokenid, "0x00"); assert.equal(got.txpowid, r.txpowid); assert.equal(got.message, "for lunch");
+  assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, got.randomid), "received");
+  assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, "another-message"), "unverified", "a second message claiming the same txid");
+  assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, "1.26", got.randomid), "unverified", "the amount must match exactly");
+});
+test("an MxUSD payment is never pinned, is named MxUSD on the wire, and is truncated (never rounded) to the token's decimals", async () => {
+  const t = twoNodes();
+  await boot(t.mePage);
+  await p(t.mePage.engine.payOptions);                        // learns MxUSD's 8 decimals
+  const r = await p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "2.123456789", MXUSD_ID.toLowerCase(), "USDT", "", "");
+  assert.equal(r.tokenname, "MxUSD"); assert.equal(r.amount, "2.12345678");
+  assert.match(t.chain.payments[0].command, new RegExp("^send amount:2\\.12345678 address:0x(cf){32} tokenid:" + MXUSD_ID + "$"));
+});
+test("refused before any money moves: another token, a bad amount, a Mail key or an injected address, an unconfirmed key", async () => {
+  const t = twoNodes();
+  await boot(t.mePage);
+  const pa = "0x" + "cf".repeat(32), go = (...a) => p(t.mePage.engine.pay, ...a);
+  await assert.rejects(go(V.peer.publicId, pa, "1", "0x" + "12".repeat(32), "X", "", ""), /Minima and MxUSD only/);
+  for (const bad of ["0", "-1", "1e5", "abc", "0.0000000000000000000000000000000000000000000001"]) await assert.rejects(go(V.peer.publicId, pa, bad, "0x00", "Minima", "", ""), /Invalid amount/);
+  await assert.rejects(go(V.peer.publicId, V.peer.publicId, "1", "0x00", "Minima", "", ""), /Invalid pay address/);
+  await assert.rejects(go(V.peer.publicId, "Mx" + "A".repeat(40) + " address:0x" + "ee".repeat(32), "1", "0x00", "Minima", "", ""), /Invalid pay address/);
+  assert.equal(t.chain.payments.length, 0);
+});
+test("F8: a payment the node QUEUES for approval sends no receipt; approval sends it with the real txpowid; a denial sends nothing", async () => {
+  const t = twoNodes();
+  await boot(t.mePage); await boot(t.meSvc);
+  t.meNode.queueSends = true;
+  await assert.rejects(p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "3", "0x00", "Minima", "", ""), (e) => e.code === "pending" && /Do not pay again/.test(e.message));
+  assert.equal(t.chain.payments.length, 0); assert.equal(t.chain.mail.length, 0, "no receipt for a payment that may still be denied");
+  t.meNode.queueSends = false;
+  const uid = Object.keys(t.meNode.pendingUids)[0];
+  const ev = t.meNode.decide(uid, true);
+  assert.equal(t.chain.payments.length, 1);
+  await done(t.meSvc.engine.onPending, ev);
+  assert.equal(t.chain.mail.length, 1, "the receipt went out once approved");
+  const rcpt = t.meSvc.store.all().find((m) => m.type === "payment");
+  assert.equal(rcpt.txpowid, ev.result.response.txpowid);
+  // denied
+  t.meNode.queueSends = true;
+  await assert.rejects(p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "4", "0x00", "Minima", "", ""));
+  t.meNode.queueSends = false;
+  const uid2 = Object.keys(t.meNode.pendingUids)[0];
+  await done(t.meSvc.engine.onPending, t.meNode.decide(uid2, false));
+  assert.equal(t.chain.payments.length, 1); assert.equal(t.chain.mail.length, 1);
+});
+test("a failed receipt is not a failed payment: the row stays, is never deletable, and Retry re-sends only the receipt", async () => {
+  const t = twoNodes();
+  await boot(t.mePage);
+  const realCmd = t.meNode.cmd;
+  t.meNode.cmd = (c, cb) => (/address:0x434841494E4D41494C/.test(c) ? (cb && cb({ status: false, pending: false, error: "receipt refused" }), { status: false }) : realCmd(c, cb));
+  const r = await p(t.mePage.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1", "0x00", "Minima", "", "");
+  assert.equal(r.status, "sent"); assert.equal(r.receiptFailed, true);
+  const row = t.mePage.engine.outbox().find((m) => m.type === "payment");
+  assert.equal(row.status, "failed");
+  await assert.rejects(p(t.mePage.engine.discardFailed, row.hashref, row.randomid), /Only a message that failed/);
+  t.meNode.cmd = realCmd;
+  assert.equal(await p(t.mePage.engine.retrySend, row.hashref, row.randomid), true);
+  assert.equal(t.chain.payments.length, 1, "the money was sent once");
+  assert.equal(t.chain.mail.length, 1, "the receipt now");
+});
+test("the pay-address handshake: a live request is answered once per peer per 10 minutes, at most 24 an hour, never from history", async () => {
+  const t = twoNodes();
+  await boot(t.peerPage); await boot(t.meSvc);
+  await p(t.peerPage.engine.requestPayaddr, V.me.publicId);
+  await p(t.peerPage.engine.requestPayaddr, V.me.publicId);        // a second request from the same peer at once
+  t.chain.tip++; await done(t.meSvc.engine.tick);
+  const replies = () => t.chain.mail.length - 2;
+  assert.equal(replies(), 1, "one reply");
+  await boot(t.peerSvc);
+  t.chain.tip++; await done(t.peerSvc.engine.tick);
+  await done(t.peerPage.store.refresh);
+  assert.equal(t.peerPage.engine.resolvePayaddr(V.me.publicId), "0x" + "be".repeat(32), "the peer learned my address from the reply");
+  // 30 fresh "peers" (forged keys) in one hour: at most 24 replies in all
+  const fakes = [];
+  for (let i = 0; i < 30; i++) fakes.push(host({ node: FakeNode.node({ chain: t.chain, seed: "0x" + (i + 100).toString(16).padStart(64, "4") }), db: MiniSQL.create(), page: true }));
+  for (const f of fakes) { await boot(f); await p(f.engine.requestPayaddr, V.me.publicId); }
+  const before = t.chain.mail.length;
+  for (let i = 0; i < 3; i++) { t.chain.tip++; await done(t.meSvc.engine.tick); }
+  assert.equal(t.chain.mail.length - before, 23, "24 in the hour, one already used");
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");

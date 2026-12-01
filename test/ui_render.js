@@ -212,3 +212,28 @@ test("hostile field values (markup in name, subject, message, image; a future da
   assert.ok(img && img.getAttribute("src").startsWith("data:image/jpeg;base64,") && !img.getAttribute("onerror"), "the image stays a data URL");
   pg.dom.window.close();
 });
+
+test("Send funds from the verbatim panel: auto-filled address, Review, confirm, one payment, then the receipt", async () => {
+  const chain = FakeNode.chain();
+  const node = FakeNode.node({ chain, seed: V.seeds.me }), db = MiniSQL.create();
+  const svc = host({ node, db });
+  await p(svc.engine.boot);
+  svc.store.metaSet("mail-address-notice:" + V.me.publicId, "declined");
+  svc.store.metaSet("pa:" + V.peer.publicId, "0x" + "cf".repeat(32));     // learned from the peer's signed mail
+  svc.store.addContact(V.peer.publicId, "Peer");
+  const pg = page(node, db);
+  pg.fire({ event: "inited" });
+  assert.ok(await until(() => pg.$(".mailapp .mm-title")));
+  pg.w.MailPanel._open("funds", V.peer.publicId, "");
+  assert.ok(await until(() => pg.$("#mmAmt") && pg.$("#mmPayAddr").value === "0x" + "cf".repeat(32)), "the address is auto-filled");
+  assert.ok(pg.doc.body.textContent.includes("MxUSD"), "Minima and MxUSD offered");
+  pg.$("#mmAmt").value = "0.5";
+  pg.$(".mm-dlg .mm-dok").click();                                        // Review
+  assert.ok(await until(() => pg.$(".mm-dlg .mm-dtitle") && /^Send 0\.5 Minima\?$/.test(pg.$(".mm-dlg .mm-dtitle").textContent)));
+  pg.$(".mm-dlg .mm-dok").click();                                        // Send
+  assert.ok(await until(() => pg.$(".mm-dlg .mm-dtitle") && pg.$(".mm-dlg .mm-dtitle").textContent === "Payment sent"), "Payment sent");
+  assert.equal(chain.payments.length, 1);
+  assert.ok(pg.$(".mm-dlg").textContent.includes(chain.payments[0].txpowid), "the WHOLE tx id is shown");
+  assert.equal(chain.mail.length, 1, "and the receipt");
+  pg.dom.window.close();
+});

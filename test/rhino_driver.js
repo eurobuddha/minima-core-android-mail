@@ -76,6 +76,7 @@ var count = 0; SVC.engine.threads().forEach(function (t) { count += t.count; });
 check(count === 4, '4 messages: text, subject, a 14 000-character photo and a 48 982-byte phone photo; not the one for someone else, not the control coin');
 check(NOTES.length >= 1 && NOTES.every(function (n) { return n === 'New mail' || /^\d+ new messages$/.test(n); }), 'notifications carry no sender and no text: ' + NOTES.join(' / '));
 check(COMMS.length >= 1 && JSON.parse(COMMS[0]).mm === 'changed', 'told the page "changed"');
+check(CH.mail.length === V.sealed.length + 1, 'the desktop vector\'s pay-address request was answered once, sealed and posted under Rhino');
 
 // 3. 400 rows written by ANOTHER context, then the service's next pass refreshes over them (audit S5)
 var other = MM.store.create(function (q, cb) { cb(DB.sql(q)); }, function () {});

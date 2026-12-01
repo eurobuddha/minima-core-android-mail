@@ -51,7 +51,7 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   sent" after ten minutes. Retry re-posts the same message id, so the recipient keeps one copy.
 - **Six words are 66 bits.** A key known only from a beacon, or only from mail it sent, must have its WHOLE key
   confirmed before the first send and before it is saved as a contact.
-- **Not in this version:** payments, backup / restore, translations (zh / ru / uk), and QR camera scanning (paste
+- **Not in this version:** backup / restore, translations (zh / ru / uk), and QR camera scanning (paste
   instead).
 
 ## Build and test
