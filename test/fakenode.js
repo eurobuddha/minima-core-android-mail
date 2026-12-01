@@ -15,6 +15,8 @@
     var self = {
       log: log, writemode: opts.writemode !== false, locked: !!opts.locked, failSend: null, refuseDepthOver: 0, pendingUids: {},
       mine: [opts.payaddr || ('0x' + rep('be', 32))],
+      // the wallet's DEFAULT addresses (64 normally, 32 under -blockaskeyuses): distinct per node (seed)
+      defaults: (function () { var n = opts.defaults == null ? 64 : opts.defaults, out = []; for (var i = 0; i < n; i++) out.push('0x' + ('0000' + i.toString(16)).slice(-4) + String(opts.payaddr || opts.seed).substring(2, 62)); return out; })(),
       balances: [{ tokenid: '0x00', confirmed: '10', sendable: '5.5' },
         { tokenid: '0x7D39745FBD29049BE29850B55A18BF550E4D442F930F86266E34193D89042A90', confirmed: '100', sendable: '100', token: 'MxUSD', details: { decimals: 8 } }],
       walletCoins: opts.walletCoins || [
@@ -25,6 +27,7 @@
       signable: opts.signable || ['0x' + rep('a1', 32), '0x' + rep('a2', 32)],
       cmd: function (command, cb) { log.push(command); var r = answer(command); if (cb) cb(r); return r; }
     };
+    self.mine = self.mine.concat(self.defaults);
     /** READ trust: the command goes to the node's Pending list (CommandRunner) under a fresh uid. */
     function queued(c) {
       ch.puid = (ch.puid || 0) + 1;
@@ -57,11 +60,9 @@
         if (!/^(0x[0-9A-Fa-f]{64}|Mx[0-9A-Za-z]{40,80})$/.test(param(c, 'address') || '')) return { status: false, pending: false, error: 'Invalid address' };
         return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 });
       }
-      if (verb === 'newaddress') {
-        ch.na = (ch.na || 0) + 1;
-        var na = '0x' + ('00000000' + ch.na.toString(16)).slice(-8) + rep('ad', 28);
-        self.mine.push(na);
-        return ok({ address: na, miniaddress: 'Mx' + rep('N', 40), simple: true, default: false });
+      if (verb === 'scripts') {
+        return ok(self.defaults.map(function (a) { return { address: a, miniaddress: 'Mx' + rep('D', 40), simple: true, default: true, track: true }; })
+          .concat([{ address: '0x' + rep('99', 32), simple: false, default: false, track: true }, { address: '0x' + rep('98', 32), simple: true, default: false, track: true }]));
       }
       if (verb === 'balance') return ok(self.balances.map(function (b) { var o = JSON.parse(JSON.stringify(b)); if (param(c, 'tokendetails') !== 'true') delete o.details; return o; }));
       if (verb === 'history') return ok({ txpows: ch.payments.map(function (p) { return { txpowid: p.txpowid, header: { timemilli: String(p.at) }, body: { txn: { outputs: ch.txpows[p.txpowid].outputs } } }; }) });

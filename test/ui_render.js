@@ -157,7 +157,7 @@ test("W4 in the page: Add contact by beacon words shows the whole key and saves 
   const peerSvc = host({ node: FakeNode.node({ chain, seed: V.seeds.peer }), db: MiniSQL.create() });
   await p(peerSvc.engine.boot);
   await p(peerSvc.engine.answerPublishNotice, true);
-  await done(peerSvc.engine.renewAddresses);
+  await done(peerSvc.engine.renewBeacons);
   const node = FakeNode.node({ chain, seed: V.seeds.me }), pg = page(node, MiniSQL.create());
   pg.fire({ event: "inited" });
   assert.ok(await until(() => pg.$(".mm-dlg .mm-dcancel"))); pg.$(".mm-dlg .mm-dcancel").click();

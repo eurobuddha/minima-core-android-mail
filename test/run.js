@@ -414,7 +414,7 @@ test("nothing is published before the one-time notice; answered, the service pos
   assert.equal(proof.block, chain.tip);
   await done(page.store.refresh);
   assert.equal(page.engine.myIdentity().published, true);
-  await done(svc.engine.renewAddresses);
+  await done(svc.engine.renewBeacons);
   assert.equal(beaconCount(chain), 1, "renewed at most every four hours, and not while the chain shows it");
   // another install of the same identity finds it on chain: not asked again
   const other = host({ node: me, db: MiniSQL.create() });
@@ -467,7 +467,7 @@ test("a contact's card can be relayed once it is found on chain; a stranger's ca
   const peerSvc = host({ node: peerNode, db: peerDb });
   await boot(peerSvc);
   await p(peerSvc.engine.answerPublishNotice, true);
-  await done(peerSvc.engine.renewAddresses);
+  await done(peerSvc.engine.renewBeacons);
   const mePage = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
   await boot(mePage);
   await assert.rejects(p(mePage.engine.setPublication, V.peer.publicId, true), /verified contact card/);
@@ -716,7 +716,7 @@ test("W4: a contact added by six words found on chain needs the whole key confir
   const peerSvc = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
   await boot(peerSvc);
   await p(peerSvc.engine.answerPublishNotice, true);
-  await done(peerSvc.engine.renewAddresses);
+  await done(peerSvc.engine.renewBeacons);
   const me = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
   await boot(me);
   await assert.rejects(p(me.engine.addContact, V.peer.phrase, "Peer"), (e) => e.code === "confirm" && e.detail.key === V.peer.publicId);
@@ -1182,6 +1182,50 @@ test("re-audit adv.cjs E: an MDS_PENDING decision for an UNKNOWN uid sends no re
   assert.equal(chain.mail.length, 0); assert.equal(chain.payments.length, 0);
   await done(page.store.refresh);
   assert.equal(page.store.all().find((m) => m.type === "payment").ps, "queued", "the real intent is untouched");
+});
+
+// ---------------------------------------------------------------- receiving addresses (third audit A1)
+test("A1: Mail never asks for a new address: no command the engine can issue contains 'newaddress'", () => {
+  for (const f of ["lib/mailengine.js", "lib/sendpin.js", "lib/mailstore.js", "lib/shell.js", "service.js"]) {
+    const code = read(f).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    assert.ok(!/newaddress/i.test(code), f + " can issue newaddress");
+  }
+});
+test("A1: each peer gets one of the wallet's DEFAULT addresses (scripts default+simple), least-used first, kept for good; shared beyond the count", async () => {
+  for (const n of [64, 32]) {                      // a normal node, and a -blockaskeyuses node
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME, defaults: n }), db = MiniSQL.create();
+    const page = host({ node, db, page: true });
+    await boot(page);
+    const peers = [];
+    for (let i = 0; i < n + 3; i++) peers.push("0x" + (i + 7).toString(16).padStart(128, "0"));
+    for (const peer of peers) { page.store.addContact(peer, "x"); await p(page.engine.sendMessage, peer, { message: "hi" }); }
+    const given = peers.map((peer) => page.store.metaGet("myaddr:" + peer));
+    assert.ok(given.every((a) => node.defaults.includes(a)), "only default addresses");
+    assert.equal(new Set(given.slice(0, n)).size, n, n + " peers, " + n + " distinct addresses");
+    assert.ok(given.slice(n).every((a) => given.slice(0, n).includes(a)), "beyond that, shared");
+    assert.ok(!node.log.some((c) => /^newaddress/.test(c)));
+    const again = host({ node, db, page: true }); await boot(again);
+    await p(again.engine.sendMessage, peers[0], { message: "again" });
+    assert.equal(again.store.metaGet("myaddr:" + peers[0]), given[0], "kept for good");
+  }
+});
+test("A1: on an address shared by two peers, a claim on the same transaction by the other peer makes it 'not verified'", async () => {
+  const chain = FakeNode.chain(), vNode = FakeNode.node({ chain, seed: SEED_ME, defaults: 1 }), vdb = MiniSQL.create();
+  const vSvc = host({ node: vNode, db: vdb }), vPage = host({ node: vNode, db: vdb, page: true });
+  const a = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create(), page: true });
+  const b = host({ node: FakeNode.node({ chain, seed: "0x" + "33".repeat(32) }), db: MiniSQL.create(), page: true });
+  for (const h of [vSvc, vPage, a, b]) await boot(h);
+  const bId = b.engine.myIdentity().publicId;
+  await p(vPage.engine.sendMessage, V.peer.publicId, { message: "hi a" });
+  vPage.store.addContact(bId, "b"); await p(vPage.engine.sendMessage, bId, { message: "hi b" });
+  const shared = vPage.store.metaGet("myaddr:" + V.peer.publicId);
+  assert.equal(vPage.store.metaGet("myaddr:" + bId), shared, "one default address: shared");
+  const txid = "0x" + "5c".repeat(32);
+  chain.txpows[txid] = { block: chain.tip, inputs: [{ address: "0x" + "44".repeat(32) }], outputs: [{ address: shared, tokenid: "0x00", amount: "5" }] };
+  for (const h of [a, b]) await p(h.engine.sendMessage, V.me.publicId, { type: "payment", message: "", amount: "5", tokenid: "0x00", tokenname: "Minima", txpowid: txid });
+  chain.tip += 5; await done(vSvc.engine.tick); await done(vPage.store.refresh);
+  for (const m of vPage.store.all().filter((x) => x.incoming && x.type === "payment"))
+    assert.equal(await p(vPage.engine.payCheck, m.txpowid, m.tokenid, m.amount, m.randomid), "unverified", "contested");
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels

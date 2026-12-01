@@ -51,9 +51,15 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
   - The service resolves it to paid only when the node's own history shows the transaction. Only the owner, or the node's
     own denial in the Pending list, can say "not paid".
   - Send funds to the same peer first asks the owner to check.
+  - Each correspondent is given one of the wallet's DEFAULT addresses: the ones a seed-phrase restore recreates
+    (64 on a normal node, 32 under `-blockaskeyuses`, listed with `scripts`).
+    - The least-used address is assigned, once and for good. Mail never creates a new key, because money sent to a
+      non-default key would be invisible after a seed-only recovery.
+    - With more correspondents than default addresses, addresses are shared. A payment to a shared address cannot be
+      verified if another peer who shares it claims the same transaction.
   - A received payment shows "Received" only when all of these hold:
     - it is at least 3 blocks deep;
-    - it pays an address this wallet handed to THAT sender (each correspondent gets its own `newaddress`);
+    - it pays the address given to THAT sender;
     - it is not the wallet's own spend;
     - it is not claimed by an earlier message.
 
