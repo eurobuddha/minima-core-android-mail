@@ -126,6 +126,16 @@ public class CommsDb extends SQLiteOpenHelper {
         getWritableDatabase().delete(MSG, "hashref=?", new String[]{hashref});
     }
 
+    /** The ONLY rows a user may delete one at a time: outgoing, failed, and not a payment. A failed payment row means the
+     *  payment itself went out and only the receipt mail failed; it can be the only local record of the spend. */
+    static final String DELETE_FAILED_WHERE =
+            "id=? AND incoming=0 AND status='failed' AND (type IS NULL OR type<>'payment')";
+
+    /** Delete ONE message by row id, only if outgoing + failed + not a payment. Returns true if a row was removed. */
+    public boolean deleteFailed(long id) {
+        return getWritableDatabase().delete(MSG, DELETE_FAILED_WHERE, new String[]{String.valueOf(id)}) == 1;
+    }
+
     public void setStatus(long id, String status) {
         ContentValues v = new ContentValues(); v.put("status", status);
         getWritableDatabase().update(MSG, v, "id=?", new String[]{String.valueOf(id)});

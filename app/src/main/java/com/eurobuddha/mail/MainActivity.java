@@ -994,6 +994,17 @@ public class MainActivity extends AppCompatActivity {
             retry.addView(rt);
             retry.setOnClickListener(v -> retrySend(m.id));
             line.addView(retry);
+            if (!"payment".equals(m.type)) {   // a failed payment row can be the only record of the spend: never deletable
+                TextView del = new TextView(this);
+                del.setText("Delete"); del.setTextColor(Design.RED); del.setTextSize(10.5f); del.setTypeface(Typeface.DEFAULT_BOLD);
+                del.setBackground(Design.outlineBg(this, Design.RED, 11));
+                del.setPadding(dp(9), dp(2), dp(9), dp(2));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dlp.setMargins(dp(6), 0, 0, 0);
+                del.setLayoutParams(dlp);
+                del.setOnClickListener(v -> confirmDeleteFailed(m.id));
+                line.addView(del);
+            }
         }
         return line;
     }
@@ -1841,11 +1852,23 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /** Outbox "Delete" on a failed message: confirm, then delete in the data layer (which refuses anything but outgoing+failed+non-payment). */
+    private void confirmDeleteFailed(final long id) {
+        new AlertDialog.Builder(this).setTitle("Delete this message?")
+                .setMessage("It never reached the chain. It is removed from this phone and cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> io.execute(() -> {
+                    db.deleteFailed(id);
+                    ui.post(this::refreshFolderIfVisible);
+                })).show();
+    }
+
     private void retrySend(final long id) {
         if (crypto == null) { toast("Still connecting to your node…"); return; }
         io.execute(() -> {
+            // re-read the row right before marking it posting: it may have been deleted, or already retried (io is single-threaded)
             final MailMessage m = db.message(id);
-            if (m == null) return;
+            if (m == null || !"failed".equals(m.status)) { ui.post(() -> { toast("That message is no longer in the Outbox."); refreshFolderIfVisible(); }); return; }
             db.setStatus(id, "posting");
             ui.post(() -> { refreshFolderIfVisible(); postMessage(m); });
         });
