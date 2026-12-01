@@ -22,10 +22,33 @@ public final class CommsTransport {
         void onFailed(String message, boolean uncertain);
     }
 
-    /** A node error for a send is a definite "not sent" only when we KNOW the command never ran (the app isn't
-     *  enabled in Minima Core). Anything else — in practice the no-response timeout — is an unknown outcome. */
+    /** Texts that say the node may already have acted on the command: our own timeout, the SDK's "outcome unknown" family
+     *  (transporterror texts and the unknownOutcome() wrapper), and the two SDK read failures that the SDK reports as an
+     *  ordinary {status:false,error} although the node has already run the command. */
+    private static boolean saysOutcomeUnknown(String e) {
+        if (e == null) return true;
+        String t = e.trim();
+        return NodeApi.ERR_NO_RESPONSE.equals(t)
+                || t.contains("Outcome remains unknown") || t.contains("Outcome unknown") || t.contains("outcome is unknown")
+                || t.equals("Node returned an invalid JSON response")
+                || t.startsWith("Failed to read large response")
+                || t.startsWith("Node reply could not be reassembled");
+    }
+
+    /** onError path (the transport failed before any node reply). DEFINITE (false): the app isn't enabled, or the text says
+     *  nothing was sent ("No command was sent." / "Nothing was sent."), or the connection is closed. UNCERTAIN (true):
+     *  the timeout, every "outcome unknown" text, and anything unrecognised. */
     static boolean isUncertain(String nodeError) {
-        return !NodeApi.ERR_NOT_ENABLED.equals(nodeError);
+        if (saysOutcomeUnknown(nodeError)) return true;
+        String t = nodeError.trim();
+        if (NodeApi.ERR_NOT_ENABLED.equals(t) || t.equals("Node connection is closed.")
+                || t.endsWith("No command was sent.") || t.endsWith("Nothing was sent.")) return false;
+        return true;
+    }
+
+    /** status:false reply path: the node answered with a refusal, so it is definite, except the SDK texts above. */
+    static boolean isUncertainRefusal(String error) {
+        return error != null && saysOutcomeUnknown(error);
     }
 
     public static void send(NodeApi node, CryptoProvider crypto, MailMessage m, SendCb cb) {
@@ -51,7 +74,10 @@ public final class CommsTransport {
                 @Override public void onResult(JSONObject j) {
                     // status:true = accepted; pending:true = queued via the pending app (node locked)
                     if (j.optBoolean("status", false) || j.optBoolean("pending", false)) cb.onSent();
-                    else cb.onFailed(j.optString("error", "the node rejected the send"), false);   // the node answered: a definite refusal
+                    else {   // the node answered: a definite refusal (bar the SDK read-failure texts, see isUncertainRefusal)
+                        String err = j.optString("error", "the node rejected the send");
+                        cb.onFailed(err, isUncertainRefusal(err));
+                    }
                 }
                 @Override public void onError(String message) { cb.onFailed(message, isUncertain(message)); }
             }));
