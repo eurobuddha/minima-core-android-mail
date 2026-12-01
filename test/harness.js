@@ -24,7 +24,8 @@ function host(o) {
   const out = { logs: [], notes: [], comms: [], init: null };
   const push = (arr, s) => { arr.push(String(s)); said.push(String(s)); };
   const MDS = {
-    cmd: (c, cb) => { const r = o.node.cmd(c); if (o.async) setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 0); else if (cb) cb(JSON.parse(JSON.stringify(r))); },
+    // holdSends: a send reaches the chain but its answer never comes (the audit's fault injection)
+    cmd: (c, cb) => { const r = o.node.cmd(c); if (o.holdSends && /^send /.test(c)) { out.held = (out.held || 0) + 1; return; } if (o.async) setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 0); else if (cb) cb(JSON.parse(JSON.stringify(r))); },
     sql: (q, cb) => { const r = o.db.sql(q); if (o.async) setTimeout(() => cb && cb(JSON.parse(JSON.stringify(r))), 0); else if (cb) cb(JSON.parse(JSON.stringify(r))); },
     log: (s) => push(out.logs, s),
     notify: (s) => push(out.notes, s),
@@ -43,7 +44,8 @@ function host(o) {
   for (const f of LOADS) vm.runInContext(read(f), ctx, { filename: f });
   const store = vm.runInContext("MM.store", ctx).create((q, cb) => MDS.sql(q, cb), (t) => push(out.logs, t), o.limits);
   const engine = vm.runInContext("MM.engine", ctx).create({ cmd: vm.runInContext("AX.mds.cmd", ctx), store, host: o.page ? "page" : "service",
-    log: (t) => push(out.logs, t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined });
+    log: (t) => push(out.logs, t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined,
+    leaseTimes: o.page ? { wait: 5, max: 150, signing: 100, beat: 20 } : undefined });
   return Object.assign(out, { ctx, MDS, store, engine, MM: vm.runInContext("MM", ctx), AX: vm.runInContext("AX", ctx) });
 }
 

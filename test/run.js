@@ -150,15 +150,45 @@ test("a refused send is failed in the Outbox; an oversized blob is refused befor
 test("the cross-context lease: the service gives up while the page holds it; the page waits it out", async () => {
   const { page, svc } = pair();
   await boot(page); await boot(svc);
-  const won = await done(page.store.leaseAcquire, "aaaa");
-  assert.equal(won, true);
+  const res = await new Promise((r) => page.store.leaseAcquire("aaaa", false, r));
+  assert.equal(res.won, true);
   await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "busy");
   setTimeout(() => page.store.leaseRelease("aaaa"), 20);
   const r = await p(page.engine.sendMessage, V.peer.publicId, { message: "y" });
   assert.equal(r.status, "sent");
 });
-
-// ---------------------------------------------------------------- two identities, one chain, two contexts
+test("audit S1 fault injection: a send whose answer never comes keeps the lease; a second context does NOT sign; ONE chain send", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const a = host({ node, db, page: true, holdSends: true }), b = host({ node, db, page: true });
+  await boot(a); await boot(b);
+  a.engine.sendMessage(V.peer.publicId, { message: "first" }, () => {});   // signs; its answer never comes
+  for (let i = 0; i < 100 && !a.held; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(a.held, 1, "the first send is outstanding");
+  db.sql("UPDATE `mm_lease` SET `ts`=1 WHERE `id`=1");                      // and its heartbeat looks long stale
+  await assert.rejects(p(b.engine.sendMessage, V.peer.publicId, { message: "second" }), (e) => e.code === "busy" && /still being signed/.test(e.message));
+  assert.equal(chain.mail.length, 1, "one chain send");
+  // the service never displaces anyone either
+  const svc = host({ node, db });
+  await boot(svc);
+  await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "third" }), (e) => e.code === "busy");
+  assert.equal(chain.mail.length, 1);
+  a.engine.releaseLease();
+});
+test("lease rules: an idle holder is displaced after 60 s, a signer only after 30 min of silence; a displaced holder cannot sign", async () => {
+  const db = MiniSQL.create(), node = FakeNode.node({ chain: FakeNode.chain(), seed: SEED_ME });
+  const h = host({ node, db }); await done(h.store.init);
+  const now = Date.now(), acq = (t, ns, at) => new Promise((r) => h.store.leaseAcquire(t, ns, r, at));
+  const sig = (t, e, at) => new Promise((r) => h.store.leaseSigning(t, e, r, at));
+  const a = await acq("aaaa", false, now);
+  assert.equal((await acq("bbbb", false, now + 30000)).won, false, "idle 30 s: not yet");
+  const b = await acq("bbbb", false, now + 61000);
+  assert.equal(b.won, true, "idle 61 s: displaced");
+  assert.equal(await sig("aaaa", a.epoch), false, "the displaced holder's fence fails: it cannot sign");
+  assert.equal(await sig("bbbb", b.epoch, now + 61000), true);
+  assert.equal((await acq("cccc", false, now + 25 * 60000)).won, false, "a signer, silent 25 min: still held");
+  assert.equal((await acq("cccc", true, now + 40 * 60000)).won, false, "the service never displaces");
+  assert.equal((await acq("cccc", false, now + 40 * 60000)).won, true, "after the 30-minute quarantine");
+});
 test("round trip: the page of one node sends, the service of another receives, its page sees it", async () => {
   const chain = FakeNode.chain();
   const peerDb = MiniSQL.create(), meDb = MiniSQL.create();

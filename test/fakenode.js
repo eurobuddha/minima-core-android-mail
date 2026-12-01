@@ -28,7 +28,7 @@
     function answer(c) {
       var verb = c.split(' ')[0];
       if (verb === 'checkmode') return ok({ writemode: self.writemode, dblocked: self.locked });
-      if (verb === 'random') return ok({ random: '0x' + rep('5a', 64) });
+      if (verb === 'random') { ch.rnd = (ch.rnd || 0) + 1; var hx = ('00000000' + ch.rnd.toString(16)).slice(-8); return ok({ random: '0x' + rep(hx, 16) }); }   // distinct entropy per call, like a node
       if (verb === 'vault') {
         if (!self.writemode) return { status: false, pending: true, pendinguid: '0x01', error: 'This command needs to be confirmed and is now pending..' };
         return ok({ phrase: 'DUMMY PHRASE NOT A WALLET', seed: opts.seed, locked: self.locked });
