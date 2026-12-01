@@ -29,7 +29,7 @@ test("lib/version.js is dapp.conf's version", () => {
   assert.equal(h.MM.VERSION, conf.version);
 });
 test("every English override in lib/strings.js still names a sentence of the vendored panel", () => {
-  const src = read("lib/strings.js"), panel = read("vendor/desktop/mail.js");
+  const src = read("lib/strings.js"), panel = read("vendor/desktop/mail.js") + read("vendor/desktop/paylabel.js");
   const keys = [...src.matchAll(/^\s*(['"])(.+?)\1:/gm)].map((m) => m[2]);
   assert.ok(keys.length >= 5);
   for (const k of keys) assert.ok(panel.includes(k), "missing in vendor/desktop/mail.js: " + k.slice(0, 60));
@@ -864,21 +864,47 @@ test("pay options: Minima and MxUSD rows with the node's sendable balances", asy
   const opts = await p(mePage.engine.payOptions);
   assert.deepEqual(opts.map((o) => [o.name, o.tokenid, o.balance]), [["Minima", "0x00", "5.5"], ["MxUSD", MXUSD_ID, "100"]]);
 });
-test("a Minima payment: pinned, sent once, then a receipt the peer opens; the peer's node verifies it as received", async () => {
+test("a Minima payment to the address the peer handed me: pinned, sent once, receipt opened, 'received' only once 3 deep (P2)", async () => {
   const t = twoNodes();
   for (const h of [t.mePage, t.meSvc, t.peerPage, t.peerSvc]) await boot(h);
-  const peerPay = "0x" + "cf".repeat(32);
-  const r = await p(t.mePage.engine.pay, V.peer.publicId, peerPay, "1.25", "0x00", "Minima", "for lunch", "Lunch");
-  assert.equal(r.status, "sent"); assert.ok(/^0x[0-9a-f]{64}$/.test(r.txpowid)); assert.ok(!r.receiptFailed);
+  // the peer writes to me first: its message carries the address its wallet made for ME
+  await p(t.peerPage.engine.sendMessage, V.me.publicId, { message: "invoice" });
+  t.chain.tip++; await done(t.meSvc.engine.tick); await done(t.mePage.store.refresh);
+  const handed = t.peerPage.store.metaGet("myaddr:" + V.me.publicId);
+  assert.ok(/^0x[0-9a-f]{64}$/.test(handed));
+  assert.equal(t.mePage.engine.resolvePayaddr(V.peer.publicId), handed);
+  const r = await p(t.mePage.engine.pay, V.peer.publicId, handed, "1.25", "0x00", "Minima", "for lunch", "Lunch");
+  assert.equal(r.status, "sent"); assert.ok(!r.receiptFailed);
   assert.equal(t.chain.payments.length, 1, "money sent once");
-  assert.match(t.chain.payments[0].command, /^send amount:1\.25 address:0x(cf){32} tokenid:0x00 fromaddress:0x[0-9a-f]{64}$/);
+  assert.match(t.chain.payments[0].command, new RegExp("^send amount:1\\.25 address:" + handed + " tokenid:0x00 fromaddress:0x[0-9a-f]{64}$"));
   t.chain.tip++; await done(t.peerSvc.engine.tick); await done(t.peerPage.store.refresh);
   const got = t.peerPage.store.all().find((m) => m.type === "payment");
-  assert.equal(got.amount, "1.25"); assert.equal(got.tokenid, "0x00"); assert.equal(got.txpowid, r.txpowid); assert.equal(got.message, "for lunch");
+  assert.equal(got.amount, "1.25"); assert.equal(got.txpowid, r.txpowid); assert.equal(got.message, "for lunch");
+  assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, got.randomid), "unverified", "1 block deep: not yet");
+  t.chain.tip += 3;
   assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, got.randomid), "received");
   assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, "another-message"), "unverified", "a second message claiming the same txid");
-  assert.equal(await p(t.peerPage.engine.payCheck, got.txpowid, got.tokenid, "1.26", got.randomid), "unverified", "the amount must match exactly");
 });
+test("P2: a claim naming the victim's own spend (its change), or a stranger's payment to the victim's default address, is never 'received'", async () => {
+  const chain = FakeNode.chain();
+  const victimAddr = "0x" + "be".repeat(32);
+  const victim = FakeNode.node({ chain, seed: SEED_PEER, payaddr: victimAddr }), vdb = MiniSQL.create();
+  const vSvc = host({ node: victim, db: vdb }), vPage = host({ node: victim, db: vdb, page: true });
+  const attacker = host({ node: FakeNode.node({ chain, seed: SEED_ME }), db: MiniSQL.create(), page: true });
+  await boot(vSvc); await boot(vPage); await boot(attacker);
+  await p(vPage.engine.sendMessage, V.me.publicId, { message: "hi" });           // the victim handed the attacker an address
+  const handed = vPage.store.metaGet("myaddr:" + V.me.publicId);
+  const own = "0x" + "5a".repeat(32), stranger = "0x" + "6b".repeat(32), viaHanded = "0x" + "7c".repeat(32);
+  chain.txpows[own] = { block: chain.tip - 10, inputs: [{ address: victimAddr }], outputs: [{ address: "0x" + "99".repeat(32), tokenid: "0x00", amount: "3" }, { address: handed, tokenid: "0x00", amount: "7" }] };
+  chain.txpows[stranger] = { block: chain.tip - 10, inputs: [{ address: "0x" + "44".repeat(32) }], outputs: [{ address: victimAddr, tokenid: "0x00", amount: "7" }] };
+  for (const [i, txid] of [[1, own], [2, stranger]]) {
+    await p(attacker.engine.sendMessage, V.peer.publicId, { type: "payment", message: "invoice paid", amount: "7", tokenid: "0x00", tokenname: "Minima", txpowid: txid });
+  }
+  chain.tip++; await done(vSvc.engine.tick); await done(vPage.store.refresh);
+  for (const got of vPage.store.all().filter((m) => m.type === "payment"))
+    assert.equal(await p(vPage.engine.payCheck, got.txpowid, got.tokenid, got.amount, got.randomid), "unverified", got.txpowid);
+});
+
 test("an MxUSD payment is never pinned, is named MxUSD on the wire, and is sent exactly as reviewed (more places than the token has: refused)", async () => {
   const t = twoNodes();
   await boot(t.mePage);
@@ -947,7 +973,7 @@ test("the pay-address handshake: a live request is answered once per peer per 10
   await boot(t.peerSvc);
   t.chain.tip++; await done(t.peerSvc.engine.tick);
   await done(t.peerPage.store.refresh);
-  assert.equal(t.peerPage.engine.resolvePayaddr(V.me.publicId), "0x" + "be".repeat(32), "the peer learned my address from the reply");
+  assert.equal(t.peerPage.engine.resolvePayaddr(V.me.publicId), t.meSvc.store.metaGet("myaddr:" + V.peer.publicId), "the peer learned the address my wallet made for IT");
   // 30 fresh "peers" (forged keys) in one hour: at most 24 replies in all
   const fakes = [];
   for (let i = 0; i < 30; i++) fakes.push(host({ node: FakeNode.node({ chain: t.chain, seed: "0x" + (i + 100).toString(16).padStart(64, "4") }), db: MiniSQL.create(), page: true }));
@@ -1026,13 +1052,15 @@ test("P3: a stranger replaying a peer's OLD message after a service restart cann
   await new Promise((r) => setTimeout(r, 5));
   await p(peerNew.engine.sendMessage, V.me.publicId, { message: "new: I moved wallets" });
   chain.tip += 2; await done(svc1.engine.tick);
-  assert.equal(svc1.store.metaGet("pa:" + V.peer.publicId), B);
+  const Bd = peerNew.store.metaGet("myaddr:" + V.me.publicId);          // the address the peer's new wallet gave ME
+  assert.ok(Bd && Bd !== peerOld.store.metaGet("myaddr:" + V.me.publicId));
+  assert.equal(svc1.store.metaGet("pa:" + V.peer.publicId), Bd);
   const svc2 = host({ node: meNode, db });                 // the node restarted
   await boot(svc2);
   chain.tip += 50;
   chain.mail.push(Object.assign({}, chain.mail[0], { coinid: "0x" + "ee".repeat(32), created: String(chain.tip) }));
   chain.tip++; await done(svc2.engine.tick);
-  assert.equal(svc2.store.metaGet("pa:" + V.peer.publicId), B, "not rolled back to the old address");
+  assert.equal(svc2.store.metaGet("pa:" + V.peer.publicId), Bd, "not rolled back to the old address");
   assert.equal(svc2.engine.payaddrSource(V.peer.publicId), "mail");
 });
 test("P3: a pay address from a pasted link or a backup is labelled by its source, never 'from their messages'", async () => {

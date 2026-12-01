@@ -57,12 +57,18 @@
         if (!/^(0x[0-9A-Fa-f]{64}|Mx[0-9A-Za-z]{40,80})$/.test(param(c, 'address') || '')) return { status: false, pending: false, error: 'Invalid address' };
         return ok({ address: param(c, 'address'), simple: self.signable.indexOf(param(c, 'address')) >= 0, relevant: self.mine.indexOf(param(c, 'address')) >= 0 });
       }
+      if (verb === 'newaddress') {
+        ch.na = (ch.na || 0) + 1;
+        var na = '0x' + ('00000000' + ch.na.toString(16)).slice(-8) + rep('ad', 28);
+        self.mine.push(na);
+        return ok({ address: na, miniaddress: 'Mx' + rep('N', 40), simple: true, default: false });
+      }
       if (verb === 'balance') return ok(self.balances.map(function (b) { var o = JSON.parse(JSON.stringify(b)); if (param(c, 'tokendetails') !== 'true') delete o.details; return o; }));
       if (verb === 'history') return ok({ txpows: ch.payments.map(function (p) { return { txpowid: p.txpowid, header: { timemilli: String(p.at) }, body: { txn: { outputs: ch.txpows[p.txpowid].outputs } } }; }) });
       if (verb === 'txpow') {
         var t = ch.txpows[param(c, 'onchain') || param(c, 'txpowid')];
-        if (param(c, 'onchain')) return ok({ found: !!t });
-        return t ? ok({ txpowid: param(c, 'txpowid'), body: { txn: { outputs: t.outputs } } }) : { status: false, pending: false, error: 'not found' };
+        if (param(c, 'onchain')) return ok(t ? { found: true, block: String(t.block || ch.tip), tip: String(ch.tip), confirmations: String(ch.tip - (t.block || ch.tip)) } : { found: false });
+        return t ? ok({ txpowid: param(c, 'txpowid'), body: { txn: { inputs: t.inputs || [], outputs: t.outputs } } }) : { status: false, pending: false, error: 'not found' };
       }
       if (verb === 'coins') {
         if (param(c, 'relevant') === 'true') return ok(self.walletCoins.slice());
@@ -93,7 +99,8 @@
         else if (coin.address === '0x4D41494C4144445231') ch.beacons.push(coin);
         else ch.payments.push({ txpowid: txid, address: coin.address, amount: coin.amount, tokenid: coin.tokenid, command: c, at: Date.now() });
         var isTok = coin.tokenid !== '0x00';
-        ch.txpows[txid] = { outputs: [{ address: coin.address, tokenid: coin.tokenid, amount: isTok ? '0.000000001' : coin.amount, tokenamount: isTok ? coin.amount : undefined }] };
+        ch.txpows[txid] = { block: ch.tip, inputs: [{ address: param(c, 'fromaddress') || self.mine[0], tokenid: coin.tokenid }],
+          outputs: [{ address: coin.address, tokenid: coin.tokenid, amount: isTok ? '0.000000001' : coin.amount, tokenamount: isTok ? coin.amount : undefined }] };
         return ok({ txpowid: txid });
       }
       return { status: false, pending: false, error: 'fakenode: unscripted command ' + verb };
