@@ -48,6 +48,20 @@ function toWire(m) {
     if (v.phone ? blob.length / 2 > 49000 : mail._limits.sealedTooBig(blob)) throw new Error("vector " + v.name + " is over its sender's cap");
     sealed.push({ name: v.name, from: v.from === me ? "me" : "peer", to: v.to === me ? "me" : "peer", wire, blob });
   }
+  // I4: the sender id is compared AS WRITTEN on the desktop (mailcrypto.open returns payload.f raw; mail.js compares it with
+  // wire.from). Two hand-sealed cases, with the desktop's own verdict recorded: upper-case in both (desktop accepts) and
+  // a lower-case signed id with an upper-case claimed from (desktop rejects).
+  const sodium = await mc.ready();
+  const caseVectors = [];
+  for (const [name, f, from] of [["upper", peer.publicId.toUpperCase().replace("0X", "0x"), peer.publicId.toUpperCase().replace("0X", "0x")],
+                                  ["mixedcase", peer.publicId, peer.publicId.toUpperCase().replace("0X", "0x")]]) {
+    const wire = toWire({ ...base, from, to: me.publicId, subject: "", message: "case " + name, randomid: (name === "upper" ? "a1" : "b2").repeat(32), type: "text" });
+    const pt = Buffer.from(wire, "utf8"), fb = Buffer.from(f.slice(2), "hex");
+    const sig = sodium.crypto_sign_detached(Buffer.concat([fb, pt]), peer.signSk);
+    const blob = sodium.to_hex(sodium.crypto_box_seal(sodium.from_string(JSON.stringify({ f, b: sodium.to_hex(pt), s: sodium.to_hex(sig) })), mc.boxPkOf(me.publicId)));
+    const o = await mc.open(me, blob), m = JSON.parse(Buffer.from(o.plaintext).toString("utf8"));
+    caseVectors.push({ name, blob, desktopAccepts: !!(o.valid && o.fromPublicId === m.from && m.to === me.publicId) });
+  }
   const threadKeys = [["", me.publicId, peer.publicId], ["Lunch", me.publicId, peer.publicId], ["Lunch", peer.publicId, me.publicId]]
     .map(([subject, a, b]) => ({ a, b, subject, hashref: mail.threadKey(a, b, subject) }));
   const tips = [[1000, 0], [1000, 990], [1000, 1000], [5000, 1000], [2000, 1990], [100000, 1]];
@@ -56,7 +70,7 @@ function toWire(m) {
     seeds: { me: SEED_ME, peer: SEED_PEER },
     me: who(me), peer: who(peer),
     cards: { me: addr.card(await mc.ready(), me), peer: addr.card(await mc.ready(), peer) },
-    sealed, threadKeys,
+    sealed, caseVectors, threadKeys,
     depthForGap: tips.map(([t, p]) => [t, p, mail._depthForGap(t, p)]),
     nextFloorTarget: [[10000, mail._nextFloorTarget(10000)], [300, mail._nextFloorTarget(300)]],
     learnPayaddr: [["", 0, 5, false], ["x", 10, 5, false], ["x", 10, 15, true], ["x", 0, 5, false], ["x", 0, 5, true], ["x", 7, 0, false]]

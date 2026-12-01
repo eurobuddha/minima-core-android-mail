@@ -246,11 +246,16 @@ test("a gap left by a shut app is closed by the backfill; Fetch older mail walks
   coin(chain, blobOf("subject").blob, 11000);       // arrived while the app was shut, below the next live window
   coin(chain, blobOf("image").blob, 8000);          // long before this install's first scan
   chain.tip = 13000;
-  await done(svc.engine.tick);                      // live pass (1024 blocks) + one backfill step that closes the hole
+  await done(svc.engine.tick);                      // live pass (1024 blocks): the hole below it is remembered
+  assert.equal(svc.engine.backfillStatus().active, true);
+  for (let i = 0; i < 20 && svc.engine.backfillStatus().active; i++) await done(svc.engine.tick);   // windows down through the hole
   assert.ok(svc.store.all().some((m) => m.subject === "Lunch"), "the message in the gap was recovered");
+  assert.equal(svc.store.metaGet("mail_floor_block"), 9968, "the hole closed: the floor joined the older coverage");
+  assert.ok(me.log.filter((c) => / coinage:/.test(c)).every((c) => { const d = +/depth:(\d+)/.exec(c)[1], a = +/coinage:(\d+)/.exec(c)[1]; return d - a < 512; }),
+    "each backfill request lists only the window it still needs");
   assert.ok(!svc.store.all().some((m) => m.type === "image"), "older history waits for Fetch older mail");
   svc.engine.startBackfill();
-  for (let i = 0; i < 20 && svc.engine.backfillStatus().active; i++) await done(svc.engine.tick);
+  for (let i = 0; i < 40 && svc.engine.backfillStatus().active; i++) await done(svc.engine.tick);
   assert.ok(svc.store.all().some((m) => m.type === "image"), "the sweep reached block 8000");
   assert.equal(svc.engine.backfillStatus().done, true);
   me.refuseDepthOver = 20;                          // a node that refuses the window: the pass halves and says so
@@ -521,6 +526,58 @@ test("a failed outgoing INSERT sends nothing; a failed incoming INSERT does not 
   await done(svc.engine.tick);
   assert.equal(db.sql("SELECT `hashref` FROM `mm_msg`").rows.length, 1, "stored on the next pass");
   assert.equal(svc.store.metaGet("scanned_tip_block"), 1101);
+});
+
+// ---------------------------------------------------------------- receive work is bounded (audit W2 / S6, I4, I8)
+function countOpens(h) { let n = 0; const real = h.AX.sodium.sealOpen; h.AX.sodium.sealOpen = function () { n++; return real.apply(null, arguments); }; return () => n; }
+test("many outputs carrying one blob are opened once; an oversized blob or a non-MINIMA coin is never opened", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  const opens = countOpens(svc);
+  chain.tip = 2000;
+  for (let i = 0; i < 50; i++) coin(chain, blobOf("text").blob);
+  coin(chain, "ab".repeat(49001));                                             // over any sender's cap
+  chain.mail.push(Object.assign(JSON.parse(JSON.stringify(chain.mail[0])), { coinid: "0x" + "77".repeat(32), tokenid: "0x" + "12".repeat(32),
+    state: [{ port: 99, data: "0x" + blobOf("subject").blob }] }));            // a token coin at the mail address
+  await done(svc.engine.tick);
+  assert.equal(opens(), 1, "one decryption for 50 copies, none for the oversized blob or the token coin");
+  assert.equal(svc.store.all().length, 1);
+  chain.tip++; await done(svc.engine.tick);
+  assert.equal(opens(), 1, "and never again on the next pass");
+});
+test("a flood is opened at most 25 per tick, carried over, and the cursor moves only when all of it is done", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  chain.tip = 3000;
+  await done(svc.engine.tick);                                                 // cursor at 3000
+  const fs = require("node:fs"), os = require("node:os"), f = path.join(os.tmpdir(), "mm-flood-" + process.pid + ".json");
+  require("node:child_process").execFileSync("node", [path.join(ROOT, "test/gen_flood.cjs"), "60", f]);
+  const flood = JSON.parse(fs.readFileSync(f, "utf8")); fs.unlinkSync(f);
+  chain.tip = 3001;
+  flood.forEach((b) => coin(chain, b));
+  const opens = countOpens(svc);
+  await done(svc.engine.tick);
+  assert.equal(opens(), 25);
+  assert.equal(svc.store.metaGet("scanned_tip_block"), 3000, "not past a window with blobs still queued");
+  await done(svc.engine.tick); await done(svc.engine.tick);
+  assert.equal(svc.store.all().length, 60);
+  assert.equal(opens(), 60, "each opened exactly once");
+  assert.equal(svc.store.metaGet("scanned_tip_block"), 3001);
+});
+test("I4 / I8: the sender id is compared as written (the desktop's verdicts); an odd randomid is refused", async () => {
+  const { svc, chain } = pair();
+  await boot(svc);
+  for (const c of V.caseVectors) coin(chain, c.blob);
+  chain.tip++; await done(svc.engine.tick);
+  for (const c of V.caseVectors) assert.equal(svc.store.all().some((m) => m.message === "case " + c.name), c.desktopAccepts, c.name);
+  // a validly signed message whose randomid is not 64 hex characters (e.g. odd unicode) is not stored
+  const h = host({ node: FakeNode.node({ chain, seed: SEED_PEER }), db: MiniSQL.create() });
+  await boot(h);
+  const wire = JSON.stringify({ from: V.peer.publicId, fromname: "", to: V.me.publicId, subject: "", message: "odd id", randomid: "\u202e" + "x", date: 1, type: "text", payaddr: "" });
+  const peerId = h.AX.identity.fromSeed(SEED_PEER, "minima-comms");
+  coin(chain, h.AX.identity.seal(peerId, V.me.publicId, h.AX.hex.utf8(wire)));
+  chain.tip++; await done(svc.engine.tick);
+  assert.ok(!svc.store.all().some((m) => m.message === "odd id"));
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
