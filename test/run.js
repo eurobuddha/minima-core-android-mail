@@ -187,8 +187,8 @@ test("lease rules: an idle holder is displaced after 60 s, a signer only after 3
   assert.equal(await sig("aaaa", a.epoch), false, "the displaced holder's fence fails: it cannot sign");
   assert.equal(await sig("bbbb", b.epoch, now + 61000), true);
   assert.equal((await acq("cccc", false, now + 25 * 60000)).won, false, "a signer, silent 25 min: still held");
-  assert.equal((await acq("cccc", true, now + 25 * 60000)).won, false, "the service never displaces a LIVE signer");
-  assert.equal((await acq("cccc", true, now + 40 * 60000)).won, true, "after the 30-minute quarantine the signer is dead: the service takes it too (B1)");
+  assert.equal((await acq("cccc", true, now + 40 * 60000)).won, false, "a signer is never displaced by time (C1): not by the service");
+  assert.equal((await acq("cccc", false, now + 400 * 60000)).won, false, "nor by a page, whatever the clocks say");
 });
 test("round trip: the page of one node sends, the service of another receives, its page sees it", async () => {
   const chain = FakeNode.chain();
@@ -1049,8 +1049,11 @@ test("N1: a page killed while merely HOLDING the lease (no signing mark) does no
   svc.store.exec("UPDATE `mm_lease` SET `ts`=1 WHERE `id`=1", () => {});
   await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "y" }), (e) => e.code === "busy");
   assert.equal(chain.mail.length, 1);
-  // a signing mark AND heartbeat both older than the 30-minute quarantine is a dead signer: taken (B1)
+  // a mark the service has SEEN unchanged for 5 minutes of its own ticks is a dead signer: cleared, then sent (C1)
   svc.store.exec("UPDATE `mm_lease` SET `ts`=1, `signing`=1 WHERE `id`=1", () => {});
+  await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "z" }), (e) => e.code === "busy", "old marks alone prove nothing");
+  const t0 = Date.now();
+  for (let i = 0; i <= 5; i++) await new Promise((r) => svc.store.leaseObserve(120000, r, t0 + i * 60000));
   assert.equal((await p(svc.engine.sendMessage, V.peer.publicId, { message: "z" })).status, "sent");
   assert.equal(chain.mail.length, 2);
 });
@@ -1100,7 +1103,7 @@ test("P1: the payment is recorded before the money moves; a lost reply ends the 
   const m = reload.engine.thread(th[0].hashref)[0];
   assert.equal(m.type, "payment"); assert.equal(m.status, "posting", "no Retry, no Delete");
   // the send's signing command is still outstanding (the page holds the lease): the note says when it can be checked (B1)
-  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. A send is still being signed on this node: you can check this payment after \d\d:\d\d\. Note: rent$/);
+  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. A send is still being signed on this node\. Close any other Mail window that is sending; once no send is running, this clears by itself after about 5 minutes while Mail or its service is running\. Note: rent$/);
   assert.equal(reload.engine.openPayments(V.peer.publicId).length, 1);
   page.engine.releaseLease();
 });
@@ -1376,38 +1379,64 @@ test("INFO: one unanswered checkmode is asked again before the keys are dropped"
   node.cmd = real;
 });
 
-test("B1: a dead signer's mark blocks check-off only until the quarantine ends; the refusal and the thread say when; then it is cleared and fenced", async () => {
+test("C1: a signer is judged dead only by observation: 5 minutes unchanged on one clock, gaps of at most 2 minutes; never by clock comparison", async () => {
   const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
   const page = host({ node, db, page: true }), svc = host({ node, db });
   await boot(page); await boot(svc);
-  const t = Date.now() - 20 * 60 * 1000;
-  await p(page.store.addMessage, { hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "79".repeat(32), frompublickey: V.me.publicId,
+  const H = page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), t = Date.now() - 20 * 60 * 1000;
+  await p(page.store.addMessage, { hashref: H, randomid: "79".repeat(32), frompublickey: V.me.publicId,
     topublickey: V.peer.publicId, incoming: false, read: true, date: t, status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00",
     tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "unknown", postingSince: t, message: "" });
-  // a page that died while signing, 20 minutes ago
-  const dead = "pdead" + "0".repeat(20);
+  const dead = "pdead" + "0".repeat(20), obs = (s, at) => new Promise((r) => s.leaseObserve(120000, r, at)), read = (s) => new Promise((r) => s.leaseRead(r));
   const got = await new Promise((r) => page.store.leaseAcquire(dead, false, r, t));
   assert.ok(await new Promise((r) => page.store.leaseSigning(dead, got.epoch, r, t)));
-  const until = new Date(Math.ceil((t + 30 * 60 * 1000) / 60000) * 60000);
-  const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
-  await assert.rejects(p(page.engine.decidePayment, page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "79".repeat(32), false),
-    (e) => e.code === "signing" && e.message.includes("try again after " + hhmm));
+  // held, with no promised time, until it is actually cleared
+  await assert.rejects(p(page.engine.decidePayment, H, "79".repeat(32), false), (e) => e.code === "signing" && /clears by itself after about 5 minutes/.test(e.message) && !/\d\d:\d\d/.test(e.message));
   await done(page.store.refresh);
-  const shown = page.engine.thread(page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""))[0];
-  assert.match(shown.message, new RegExp("you can check this payment after " + hhmm));
-  // 31 minutes after the mark, with no heartbeat: the service's tick clears it, and the dead holder's fence fails
-  await new Promise((r) => page.store.leaseClearDead(r, t + 31 * 60 * 1000));
-  assert.equal((await new Promise((r) => page.store.leaseRead(r))).owner, "", "freed");
-  assert.equal(await new Promise((r) => page.store.leaseSigning(dead, got.epoch, r)), false, "a late signer can never pass the fence");
-  await p(page.engine.decidePayment, page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "79".repeat(32), false);
-  // the service also treats it as gone on its own (noSteal takes a dead signer's lease)
-  const t2 = Date.now() - 31 * 60 * 1000;
-  const g2 = await new Promise((r) => svc.store.leaseAcquire("pdead2" + "0".repeat(20), false, r, t2));
-  await new Promise((r) => svc.store.leaseSigning("pdead2" + "0".repeat(20), g2.epoch, r, t2));
-  await done(svc.engine.tick);
-  assert.equal((await new Promise((r) => svc.store.leaseRead(r))).signing, 0, "the service tick cleared the dead mark");
+  assert.match(page.engine.thread(H)[0].message, /A send is still being signed on this node\. Close any other Mail window/);
+  const T = Date.now();
+  // observations 3 minutes apart (a sleep, a stopped service) restart the watch: never cleared
+  for (let i = 0; i < 6; i++) await obs(svc.store, T + i * 180000);
+  assert.equal((await read(svc.store)).owner, dead, "gaps over 2 minutes never add up");
+  // a clock that steps BACK restarts it too
+  await obs(svc.store, T + 2000000); await obs(svc.store, T + 2060000); await obs(svc.store, T + 1000000); await obs(svc.store, T + 1060000);
+  assert.equal((await read(svc.store)).owner, dead);
+  // a LIVE holder heartbeats: never cleared, however far apart the clocks
+  for (let i = 0; i < 12; i++) { page.store.leaseHeartbeat(dead, t + 1 + i); await obs(svc.store, T + 3000000 + i * 60000); }
+  assert.equal((await read(svc.store)).owner, dead, "a heartbeat changes the tuple");
+  // unchanged for 5 minutes, observed every minute: cleared, fenced
+  for (let i = 0; i <= 5; i++) await obs(svc.store, T + 4000000 + i * 60000);
+  assert.equal((await read(svc.store)).owner, "", "freed");
+  assert.equal(await new Promise((r) => page.store.leaseSigning(dead, got.epoch, r)), false, "the dead holder's fence never passes again");
+  await p(page.engine.decidePayment, H, "79".repeat(32), false);
 });
-
+const skewJump = (mode) => async () => {
+  // the third audit's poc2.js: a page payment in flight; the service's clock is 31 min ahead (skew), or the one clock
+  // steps forward 31 min (jump). 2.6.16 cleared the LIVE signer and let a second tab pay again.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  let held = null; const realCmd = page.MDS.cmd, realNow = Date.now, PA = "0x" + "cf".repeat(32);
+  page.MDS.cmd = (c, cb) => { if (/^send amount:1\.5 /.test(c)) { held = { c, cb }; return; } realCmd(c, cb); };
+  await boot(page); await boot(svc);
+  try {
+    p(page.engine.pay, V.peer.publicId, PA, "1.5", "0x00", "Minima", "", "").catch(() => {});
+    await sleep(80);
+    Date.now = () => realNow() + 31 * 60000; await done(svc.engine.tick); if (mode === "skew") Date.now = realNow;
+    for (let i = 0; i < 3; i++) await done(svc.engine.tick);
+    const l = await new Promise((r) => page.store.leaseRead(r));
+    assert.ok(l.owner && l.signing > 0, "the live signer keeps its lease");
+    const tab2 = host({ node, db, page: true }); await boot(tab2);
+    const m = tab2.engine.openPayments(V.peer.publicId)[0];
+    await assert.rejects(p(tab2.engine.decidePayment, m.hashref, m.randomid, false));
+    await assert.rejects(p(tab2.engine.pay, V.peer.publicId, PA, "1.5", "0x00", "Minima", "", ""));
+    const r1 = node.cmd(held.c); held.cb(JSON.parse(JSON.stringify(r1)));
+    await sleep(60);
+    assert.equal(chain.payments.length, 1, "the money moved once");
+  } finally { Date.now = realNow; }
+};
+test("C1: a service clock 31 min ahead never clears a live signer (poc2 skew)", skewJump("skew"));
+test("C1: a 31-minute clock step never clears a live signer (poc2 jump)", skewJump("jump"));
 test("B2: with no service running, the page itself moves a stale intent to unknown (conditionally), so it can be checked off", async () => {
   const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
   const page = host({ node, db, page: true }), other = host({ node, db, page: true });
