@@ -46,11 +46,19 @@ function host(o) {
   const engine = vm.runInContext("MM.engine", ctx).create({ cmd: vm.runInContext("AX.mds.cmd", ctx), store, host: o.page ? "page" : "service",
     log: (t) => push(out.logs, t), later: o.page ? (fn, ms) => setTimeout(fn, Math.min(ms, 5)) : undefined,
     leaseTimes: o.page ? { wait: 5, max: 150, signing: 100, beat: 20 } : undefined });
+  HOSTS.push(engine);
   return Object.assign(out, { ctx, MDS, store, engine, MM: vm.runInContext("MM", ctx), AX: vm.runInContext("AX", ctx) });
 }
+/**
+ * Every engine made in this process. A page that still holds the send lease heartbeats for ever (a 5 ms timer here);
+ * a test that fails before releasing it used to keep its file's process alive indefinitely. releaseAll() after each
+ * test ends every such loop.
+ */
+const HOSTS = [];
+function releaseAll() { for (const e of HOSTS) { try { e.releaseLease(); } catch (err) { /* nothing held */ } } }
 
 /** cb-style -> Promise */
 const p = (fn, ...a) => new Promise((res, rej) => fn(...a, (e, v) => (e ? rej(e) : res(v))));
 const done = (fn, ...a) => new Promise((res) => fn(...a, (v) => res(v)));
 
-module.exports = { ROOT, read, LOADS, MiniSQL, FakeNode, host, p, done, said, vectors: JSON.parse(read("test/vectors.json")) };
+module.exports = { ROOT, read, LOADS, MiniSQL, FakeNode, host, releaseAll, p, done, said, vectors: JSON.parse(read("test/vectors.json")) };

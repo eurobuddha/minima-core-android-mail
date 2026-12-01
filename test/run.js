@@ -6,7 +6,8 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs"), path = require("node:path");
-const { ROOT, read, MiniSQL, FakeNode, host, p, done, said, vectors: V } = require("./harness");
+const { ROOT, read, MiniSQL, FakeNode, host, releaseAll, p, done, said, vectors: V } = require("./harness");
+test.afterEach(() => releaseAll());   // a failed test never leaves a lease heartbeat running (it hung the run)
 
 const SEED_ME = V.seeds.me, SEED_PEER = V.seeds.peer;
 function boot(h) { return p(h.engine.boot); }
@@ -186,8 +187,8 @@ test("lease rules: an idle holder is displaced after 60 s, a signer only after 3
   assert.equal(await sig("aaaa", a.epoch), false, "the displaced holder's fence fails: it cannot sign");
   assert.equal(await sig("bbbb", b.epoch, now + 61000), true);
   assert.equal((await acq("cccc", false, now + 25 * 60000)).won, false, "a signer, silent 25 min: still held");
-  assert.equal((await acq("cccc", true, now + 40 * 60000)).won, false, "the service never displaces");
-  assert.equal((await acq("cccc", false, now + 40 * 60000)).won, true, "after the 30-minute quarantine");
+  assert.equal((await acq("cccc", true, now + 25 * 60000)).won, false, "the service never displaces a LIVE signer");
+  assert.equal((await acq("cccc", true, now + 40 * 60000)).won, true, "after the 30-minute quarantine the signer is dead: the service takes it too (B1)");
 });
 test("round trip: the page of one node sends, the service of another receives, its page sees it", async () => {
   const chain = FakeNode.chain();
@@ -1042,12 +1043,16 @@ test("N1: a page killed while merely HOLDING the lease (no signing mark) does no
   const r = await p(svc.engine.sendMessage, V.peer.publicId, { message: "after takeover" });
   assert.equal(r.status, "sent");
   assert.equal(chain.mail.length, 1);
-  // but a holder with a signing mark is never taken by the service, however old
+  // a holder with a LIVE signing mark is never taken by the service, even with an old heartbeat
   const db2 = svc.store; const tok = await new Promise((r2) => db2.leaseAcquire("psign", false, r2, Date.now()));
   await new Promise((r2) => db2.leaseSigning("psign", tok.epoch, r2));
-  svc.store.exec("UPDATE `mm_lease` SET `ts`=1, `signing`=1 WHERE `id`=1", () => {});
+  svc.store.exec("UPDATE `mm_lease` SET `ts`=1 WHERE `id`=1", () => {});
   await assert.rejects(p(svc.engine.sendMessage, V.peer.publicId, { message: "y" }), (e) => e.code === "busy");
   assert.equal(chain.mail.length, 1);
+  // a signing mark AND heartbeat both older than the 30-minute quarantine is a dead signer: taken (B1)
+  svc.store.exec("UPDATE `mm_lease` SET `ts`=1, `signing`=1 WHERE `id`=1", () => {});
+  assert.equal((await p(svc.engine.sendMessage, V.peer.publicId, { message: "z" })).status, "sent");
+  assert.equal(chain.mail.length, 2);
 });
 
 test("P3: a stranger replaying a peer's OLD message after a service restart cannot roll its pay address back", async () => {
@@ -1094,7 +1099,8 @@ test("P1: the payment is recorded before the money moves; a lost reply ends the 
   assert.equal(th.length, 1);
   const m = reload.engine.thread(th[0].hashref)[0];
   assert.equal(m.type, "payment"); assert.equal(m.status, "posting", "no Retry, no Delete");
-  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. Note: rent$/);
+  // the send's signing command is still outstanding (the page holds the lease): the note says when it can be checked (B1)
+  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. A send is still being signed on this node: you can check this payment after \d\d:\d\d\. Note: rent$/);
   assert.equal(reload.engine.openPayments(V.peer.publicId).length, 1);
   page.engine.releaseLease();
 });
@@ -1368,6 +1374,38 @@ test("INFO: one unanswered checkmode is asked again before the keys are dropped"
   await assert.rejects(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), (e) => e.code === "trust");
   assert.ok(!page.engine.ready(), "two in a row: fail closed");
   node.cmd = real;
+});
+
+test("B1: a dead signer's mark blocks check-off only until the quarantine ends; the refusal and the thread say when; then it is cleared and fenced", async () => {
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true }), svc = host({ node, db });
+  await boot(page); await boot(svc);
+  const t = Date.now() - 20 * 60 * 1000;
+  await p(page.store.addMessage, { hashref: page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), randomid: "79".repeat(32), frompublickey: V.me.publicId,
+    topublickey: V.peer.publicId, incoming: false, read: true, date: t, status: "posting", sentblock: 0, type: "payment", amount: "2", tokenid: "0x00",
+    tokenname: "Minima", paidto: "0x" + "cf".repeat(32), ps: "unknown", postingSince: t, message: "" });
+  // a page that died while signing, 20 minutes ago
+  const dead = "pdead" + "0".repeat(20);
+  const got = await new Promise((r) => page.store.leaseAcquire(dead, false, r, t));
+  assert.ok(await new Promise((r) => page.store.leaseSigning(dead, got.epoch, r, t)));
+  const until = new Date(Math.ceil((t + 30 * 60 * 1000) / 60000) * 60000);
+  const hhmm = String(until.getHours()).padStart(2, "0") + ":" + String(until.getMinutes()).padStart(2, "0");
+  await assert.rejects(p(page.engine.decidePayment, page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "79".repeat(32), false),
+    (e) => e.code === "signing" && e.message.includes("try again after " + hhmm));
+  await done(page.store.refresh);
+  const shown = page.engine.thread(page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""))[0];
+  assert.match(shown.message, new RegExp("you can check this payment after " + hhmm));
+  // 31 minutes after the mark, with no heartbeat: the service's tick clears it, and the dead holder's fence fails
+  await new Promise((r) => page.store.leaseClearDead(r, t + 31 * 60 * 1000));
+  assert.equal((await new Promise((r) => page.store.leaseRead(r))).owner, "", "freed");
+  assert.equal(await new Promise((r) => page.store.leaseSigning(dead, got.epoch, r)), false, "a late signer can never pass the fence");
+  await p(page.engine.decidePayment, page.MM.engine.threadKey(V.me.publicId, V.peer.publicId, ""), "79".repeat(32), false);
+  // the service also treats it as gone on its own (noSteal takes a dead signer's lease)
+  const t2 = Date.now() - 31 * 60 * 1000;
+  const g2 = await new Promise((r) => svc.store.leaseAcquire("pdead2" + "0".repeat(20), false, r, t2));
+  await new Promise((r) => svc.store.leaseSigning("pdead2" + "0".repeat(20), g2.epoch, r, t2));
+  await done(svc.engine.tick);
+  assert.equal((await new Promise((r) => svc.store.leaseRead(r))).signing, 0, "the service tick cleared the dead mark");
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
