@@ -1672,6 +1672,49 @@ test("R2: a late 'pending' answer for a payment already checked off puts it back
   }
 });
 
+test("2.6.27a: a wall clock stepping forward in small jumps never makes 5 minutes for the observer (page: monotonic; service: 25 ticks)", async () => {
+  const realNow = Date.now; let shift = 0; Date.now = () => realNow() + shift;
+  try {
+    for (const who of ["service", "page"]) {
+      const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+      const watcher = who === "page" ? host({ node, db, page: true }) : host({ node, db });
+      await boot(watcher);
+      const dead = "pdead" + "0".repeat(20);
+      const got = await new Promise((r) => watcher.store.leaseAcquire(dead, false, r));
+      await new Promise((r) => watcher.store.leaseSigning(dead, got.epoch, r));
+      for (let i = 0; i < 8; i++) { shift += 100000; await new Promise((r) => watcher.engine.observeLease(r)); }   // 13 "minutes" in milliseconds
+      assert.ok((await new Promise((r) => watcher.store.leaseRead(r))).signing > 0, who + ": not cleared");
+    }
+  } finally { Date.now = realNow; }
+});
+test("2.6.27b: a page that does not reach the fence within the limit releases the lease and answers 'nothing was sent'", async () => {
+  const within = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error("no answer within " + ms + " ms")), ms))]);
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true });
+  await boot(page);
+  const realCmd = page.MDS.cmd;
+  page.MDS.cmd = (c, cb) => { if (/^coins relevant:true sendable:true/.test(c)) return; realCmd(c, cb); };   // the pin step never comes back
+  await assert.rejects(within(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), 2000), (e) => e.code === "busy" && /Nothing was sent/.test(e.message));
+  page.MDS.cmd = realCmd;
+  assert.equal(page.engine._leaseLive(), false);
+  assert.equal((await new Promise((r) => page.store.leaseRead(r))).owner, "");
+  assert.equal(chain.mail.length, 0);
+});
+test("2.6.27: a page waiting for the lease gives up even if the clock steps backwards meanwhile", async () => {
+  const within = (pr, ms) => Promise.race([pr, new Promise((_, rej) => setTimeout(() => rej(new Error("no answer within " + ms + " ms")), ms))]);
+  const realNow = Date.now;
+  const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+  const page = host({ node, db, page: true });
+  await boot(page);
+  const other = "pother" + "0".repeat(20);
+  const got = await new Promise((r) => page.store.leaseAcquire(other, false, r));
+  await new Promise((r) => page.store.leaseSigning(other, got.epoch, r));   // another window is signing
+  setTimeout(() => { Date.now = () => realNow() - 3600000; }, 20);        // mid-wait, the clock steps back an hour
+  try {
+    await assert.rejects(within(p(page.engine.sendMessage, V.peer.publicId, { message: "x" }), 2000), (e) => e.code === "busy");
+  } finally { Date.now = realNow; }
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
