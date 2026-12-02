@@ -56,6 +56,8 @@ Minima Mail needs **WRITE** trust on the node. Without it, it shows how to grant
     address, amount and token, spends at least one coin of this wallet, is on chain (1+ confirmation) and was made
     within an hour of the attempt. Two open payments with the same address, amount and token, or two such
     transactions, are never guessed: they stay unknown for the owner.
+  - If the node is unresponsive, do not check a payment off: a send can still be waiting inside the node. Mail refuses
+    the check-off itself while the node does not answer a simple read.
   - Only the owner, or the node's own denial in the Pending list, can say "not paid". The owner can check off only a
     payment whose outcome is unknown, never one still being sent or waiting in the Pending list. The record is kept
     ("checked: paid" / "checked: not paid") and a later match still records it as paid and sends the one receipt.

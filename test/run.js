@@ -1110,7 +1110,7 @@ test("P1: the payment is recorded before the money moves; a lost reply ends the 
   const m = reload.engine.thread(th[0].hashref)[0];
   assert.equal(m.type, "payment"); assert.equal(m.status, "posting", "no Retry, no Delete");
   // the send's signing command is still outstanding (the page holds the lease): the note says when it can be checked (B1)
-  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. A send is still being signed on this node\. Close any other Mail window that is sending; once no send is running, this clears by itself after about 5 minutes while Mail or its service is running\. Note: rent$/);
+  assert.match(m.message, /^Payment outcome unknown — check your balance and History before paying again\. To 0x(cf){32}: 1\.5 Minima\. A send is still being signed on this node\. Close or reload any Mail window that is sending; once no send is running, this clears by itself after about 5 minutes while Mail or its service is running\. Note: rent$/);
   assert.equal(reload.engine.openPayments(V.peer.publicId).length, 1);
   page.engine.releaseLease();
 });
@@ -1400,7 +1400,7 @@ test("C1: a signer is judged dead only by observation: 5 minutes unchanged on on
   // held, with no promised time, until it is actually cleared
   await assert.rejects(p(page.engine.decidePayment, H, "79".repeat(32), false), (e) => e.code === "signing" && /clears by itself after about 5 minutes/.test(e.message) && !/\d\d:\d\d/.test(e.message));
   await done(page.store.refresh);
-  assert.match(page.engine.thread(H)[0].message, /A send is still being signed on this node\. Close any other Mail window/);
+  assert.match(page.engine.thread(H)[0].message, /A send is still being signed on this node\. Close or reload any Mail window/);
   const T = Date.now();
   // observations 3 minutes apart (a sleep, a stopped service) restart the watch: never cleared
   for (let i = 0; i < 6; i++) await obs(svc.store, T + i * 180000);
@@ -1618,6 +1618,37 @@ test("I3: a throw inside the lease's callbacks never leaves the lease held and t
     assert.equal(page.engine._leaseLive(), false, "no heartbeat left running");
     assert.ok((await new Promise((r) => page.store.leaseRead(r))).signing > 0, "the mark stays: the command may have gone out");
   }
+});
+
+test("R1: while the node does not answer (a send stuck behind its lock), no mark is cleared and nothing can be checked off (poc3 N2)", async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const realNow = Date.now; let shift = 0; Date.now = () => realNow() + shift;
+  try {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    const page = host({ node, db, page: true }), svc = host({ node, db });
+    let held = null, locked = false;
+    // the node's lock: while the first send is inside it, a coin search gets no answer (the page's 60 s watchdog then says so)
+    const lockable = (h) => { const real = h.MDS.cmd; h.MDS.cmd = (c, cb) => {
+      if (/^send amount:1\.5 /.test(c) && !held) { held = { c, cb }; locked = true; return; }
+      if (locked && /^coins relevant:true sendable:true/.test(c)) return cb({ status: false, pending: false, error: "no reply from the node" });
+      real(c, cb); }; };
+    lockable(page); lockable(svc);
+    await boot(page); await boot(svc);
+    p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1.5", "0x00", "Minima", "", "").catch(() => {});
+    await sleep(60);
+    page.engine.releaseLease();                                       // pagehide: heartbeat stops, the mark stays
+    for (let i = 0; i < 8; i++) { await done(svc.engine.tick); shift += 60000; }
+    assert.ok((await new Promise((r) => svc.store.leaseRead(r))).signing > 0, "an unanswering node: the mark is never cleared");
+    shift += 11 * 60000;
+    const tab2 = host({ node, db, page: true }); lockable(tab2); await boot(tab2);
+    const m = tab2.engine.openPayments(V.peer.publicId)[0];
+    tab2.store.setStatus(m.hashref, m.randomid, { ps: "unknown" });
+    await assert.rejects(p(tab2.engine.decidePayment, m.hashref, m.randomid, false), (e) => e.code === "node-unresponsive" && /node is not answering/.test(e.message));
+    await assert.rejects(p(tab2.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1.5", "0x00", "Minima", "", ""));
+    const r1 = node.cmd(held.c); locked = false; held.cb(JSON.parse(JSON.stringify(r1)));
+    await sleep(300);   // the late answer's receipt gives up on the (still marked) lease before the clock is put back
+    assert.equal(chain.payments.length, 1, "the money moved once");
+  } finally { Date.now = realNow; }
 });
 
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
