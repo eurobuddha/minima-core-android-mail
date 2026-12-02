@@ -32,6 +32,8 @@ public class DbUpgradeTest {
             + "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT,"
             + "UNIQUE(hashref, randomid))";
     private static final String V5_MESSAGES = V4_MESSAGES.replace("image TEXT,", "image TEXT, " + CommsDb.UNCERTAIN_COL + ",");
+    private static final String V6_MESSAGES = V4_MESSAGES.replace("image TEXT,",
+            "image TEXT, " + CommsDb.UNCERTAIN_COL + ", " + CommsDb.POSTING_SINCE_COL + ",");
 
     private static CommsDb.Sql on(Connection c) {
         return sql -> { try (Statement s = c.createStatement()) { s.execute(sql); } catch (SQLException e) { throw new RuntimeException(e); } };
@@ -60,11 +62,13 @@ public class DbUpgradeTest {
             CommsDb.upgrade(sql);   // idempotent: the second run must not throw nor change anything
 
             assertEquals("the same set of columns as a fresh install", columnsOfFresh(), columns(c));
-            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT date, uncertain, posting_since FROM messages")) {
+            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT date, uncertain, posting_since, replyto, replysnip FROM messages")) {
                 assertTrue("row survived the upgrade", r.next());
                 assertEquals(1234L, r.getLong(1));
                 assertEquals("uncertain defaults to 0", 0, r.getInt(2));
                 assertEquals("posting_since defaults to 0", 0L, r.getLong(3));
+                assertEquals("replyto defaults to ''", "", r.getString(4));
+                assertEquals("replysnip defaults to ''", "", r.getString(5));
                 assertFalse(r.next());
             }
             assertSelectsWork(c);
@@ -93,11 +97,12 @@ public class DbUpgradeTest {
     @Test public void v1UpgradesToCurrent() throws Exception { checkUpgrade(V1_MESSAGES, ""); }
     @Test public void v4UpgradesToCurrent() throws Exception { checkUpgrade(V4_MESSAGES, ", status"); }
     @Test public void v5UpgradesToCurrent() throws Exception { checkUpgrade(V5_MESSAGES, ", status"); }
+    @Test public void v6UpgradesToCurrent() throws Exception { checkUpgrade(V6_MESSAGES, ", status"); }
 
     @Test public void freshInstallHasEveryUpgradeColumn() throws Exception {
         List<String> fresh = columnsOfFresh();
         for (String col : CommsDb.ADDED_COLS) assertTrue(col, fresh.contains(col.split(" ")[0]));
-        assertTrue(fresh.containsAll(Arrays.asList("uncertain", "posting_since")));
+        assertTrue(fresh.containsAll(Arrays.asList("uncertain", "posting_since", "replyto", "replysnip")));
     }
 
     @Test public void createIsIdempotentOverAnExistingDatabase() throws Exception {

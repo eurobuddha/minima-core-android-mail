@@ -31,6 +31,37 @@ public class MailMessage {
     public String txpowid = "";   // payment: the value tx's on-chain id
     public String image = "";     // image: base64 JPEG (kept small so the sealed coin fits the 64 KB TxPoW)
 
+    // ---- v7: reply to a specific message (optional on the wire; old clients ignore both keys) ----
+    public String replyto = "";   // the quoted message's randomid (64 hex), same thread; "" = not a reply
+    public String replysnip = ""; // up to SNIP_MAX chars of the quoted text, for a device that lacks the original
+
+    public static final int SNIP_MAX = 100;
+
+    /** A valid reply reference is a randomid: exactly 64 hex characters. */
+    public static boolean isReplyId(String s) { return s != null && s.matches("[0-9a-fA-F]{64}"); }
+
+    /** Whitespace collapsed, cut to SNIP_MAX chars without splitting a surrogate pair. */
+    public static String snip(String s) {
+        if (s == null) return "";
+        String t = s.replaceAll("\\s+", " ").trim();
+        if (t.length() <= SNIP_MAX) return t;
+        int end = Character.isHighSurrogate(t.charAt(SNIP_MAX - 1)) ? SNIP_MAX - 1 : SNIP_MAX;
+        return t.substring(0, end);
+    }
+
+    /** What a reply quotes: the text, or a label for a photo/payment. */
+    public static String snipOf(MailMessage q) {
+        if ("image".equals(q.type)) return "Photo";
+        if ("payment".equals(q.type)) return "Payment";
+        return snip(q.message);
+    }
+
+    /** Make this message a reply to {@code q}. */
+    public void replyTo(MailMessage q) {
+        if (q == null || !isReplyId(q.randomid)) return;
+        replyto = q.randomid; replysnip = snipOf(q);
+    }
+
     /** The sealed payload: only the sender-authored fields travel on-chain. */
     public byte[] toWire() {
         try {
@@ -49,6 +80,7 @@ public class MailMessage {
                 o.put("tokenname", tokenname); o.put("txpowid", txpowid);
             }
             if ("image".equals(type)) o.put("image", image == null ? "" : image);
+            if (isReplyId(replyto)) { o.put("replyto", replyto); o.put("replysnip", snip(replysnip)); }
             return o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new RuntimeException("toWire failed", e);
@@ -74,6 +106,8 @@ public class MailMessage {
             m.tokenname = o.optString("tokenname", "");
             m.txpowid = o.optString("txpowid", "");
             m.image = o.optString("image", "");
+            String rt = o.optString("replyto", "");
+            if (isReplyId(rt)) { m.replyto = rt; m.replysnip = snip(o.optString("replysnip", "")); }
             return m;
         } catch (Exception e) {
             return null;

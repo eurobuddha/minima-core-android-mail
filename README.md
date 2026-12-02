@@ -55,7 +55,7 @@ post the transport coins).
 ## Releases
 
 Versioned APKs are published to the [PandaApps catalog](https://github.com/eurobuddha/minima-core-apks)
-(`apks.json`). Current: **v0.5.1**.
+(`apks.json`). Current: **v0.5.34**.
 
 The reusable crypto/transport layer lives in `com/eurobuddha/comms/` (`CommsIdentity`, sealed-box send/scan) and is
 shared, byte-for-byte, with the other native apps and the desktop minimaMail module.

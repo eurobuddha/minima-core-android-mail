@@ -16,11 +16,14 @@ import java.util.List;
 public class CommsDb extends SQLiteOpenHelper {
 
     private static final String DB = "minima_mail.db";
-    private static final int VERSION = 6;   // v4: + image (base64); v5: + uncertain (a failed send whose outcome is unknown); v6: + posting_since
+    private static final int VERSION = 7;   // v4: + image (base64); v5: + uncertain (a failed send whose outcome is unknown); v6: + posting_since; v7: + replyto/replysnip
     /** v5 column, shared by onCreate and the onUpgrade ALTER so a fresh install and a migrated one are identical. */
     static final String UNCERTAIN_COL = "uncertain INTEGER DEFAULT 0";
     /** v6 column: epoch ms when the row last became 'posting' (insert, or a retry). 0/NULL on rows from older versions. */
     static final String POSTING_SINCE_COL = "posting_since INTEGER DEFAULT 0";
+    /** v7 columns: the randomid this message replies to, and the quoted snippet ('' = not a reply). */
+    static final String REPLYTO_COL = "replyto TEXT DEFAULT ''";
+    static final String REPLYSNIP_COL = "replysnip TEXT DEFAULT ''";
     private static final String MSG = "messages";
     private static final String CON = "contacts";
     private static final String META = "meta";
@@ -33,7 +36,7 @@ public class CommsDb extends SQLiteOpenHelper {
                 "subject TEXT, message TEXT, randomid TEXT NOT NULL," +
                 "incoming INTEGER, read INTEGER, date INTEGER, status TEXT, sentblock INTEGER," +
                 "type TEXT, amount TEXT, tokenid TEXT, tokenname TEXT, txpowid TEXT, image TEXT, " +
-                UNCERTAIN_COL + ", " + POSTING_SINCE_COL + "," +
+                UNCERTAIN_COL + ", " + POSTING_SINCE_COL + ", " + REPLYTO_COL + ", " + REPLYSNIP_COL + "," +
                 "UNIQUE(hashref, randomid))",
         "CREATE INDEX IF NOT EXISTS idx_msg_hashref ON " + MSG + "(hashref)",
         "CREATE TABLE IF NOT EXISTS " + CON + " (" +
@@ -44,7 +47,7 @@ public class CommsDb extends SQLiteOpenHelper {
     /** Every messages column added after v1; onUpgrade tries each (a column that is already there just fails and is skipped). */
     static final String[] ADDED_COLS = {"status TEXT", "sentblock INTEGER",
             "type TEXT", "amount TEXT", "tokenid TEXT", "tokenname TEXT", "txpowid TEXT", "image TEXT",
-            UNCERTAIN_COL, POSTING_SINCE_COL};
+            UNCERTAIN_COL, POSTING_SINCE_COL, REPLYTO_COL, REPLYSNIP_COL};
 
     /** Runs one SQL statement (SQLiteDatabase.execSQL in the app, a JDBC statement in the unit test). */
     interface Sql { void exec(String sql); }
@@ -78,15 +81,16 @@ public class CommsDb extends SQLiteOpenHelper {
         v.put("type", m.type); v.put("amount", m.amount); v.put("tokenid", m.tokenid);
         v.put("tokenname", m.tokenname); v.put("txpowid", m.txpowid); v.put("image", m.image);
         v.put("uncertain", m.uncertain ? 1 : 0);
+        v.put("replyto", nz(m.replyto)); v.put("replysnip", nz(m.replysnip));
         if ("posting".equals(m.status)) v.put("posting_since", System.currentTimeMillis());
         return getWritableDatabase().insertWithOnConflict(MSG, null, v, SQLiteDatabase.CONFLICT_IGNORE);
     }
 
     // NB: '' AS image — the list only needs the type for a "🖼 Photo" preview, never the blob itself.
     static final String THREADS_SQL = "SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-            "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image,uncertain FROM " + MSG + " GROUP BY hashref ORDER BY date DESC";
+            "incoming,read,MAX(date) AS date,status,sentblock,type,amount,tokenid,tokenname,txpowid,'' AS image,uncertain,replyto,replysnip FROM " + MSG + " GROUP BY hashref ORDER BY date DESC";
     static final String THREAD_SQL = "SELECT id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain FROM " + MSG + " WHERE hashref=? ORDER BY date ASC";
+            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain,replyto,replysnip FROM " + MSG + " WHERE hashref=? ORDER BY date ASC";
 
     /** One row per thread = its latest message (SQLite bare-columns picks the MAX(date) row), newest first. */
     public List<MailMessage> threads() {
@@ -99,7 +103,7 @@ public class CommsDb extends SQLiteOpenHelper {
     }
 
     static final String COLS = "id,hashref,fromname,frompublickey,topublickey,subject,message,randomid," +
-            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain";
+            "incoming,read,date,status,sentblock,type,amount,tokenid,tokenname,txpowid,image,uncertain,replyto,replysnip";
 
     /** Outbox: outgoing messages that have NOT reached the chain — still posting, or failed. */
     public List<MailMessage> outbox() {
@@ -217,6 +221,7 @@ public class CommsDb extends SQLiteOpenHelper {
                 m.amount = nz(c.getString(14)); m.tokenid = nz(c.getString(15));
                 m.tokenname = nz(c.getString(16)); m.txpowid = nz(c.getString(17)); m.image = nz(c.getString(18));
                 m.uncertain = c.getInt(19) == 1;
+                m.replyto = nz(c.getString(20)); m.replysnip = nz(c.getString(21));
                 out.add(m);
             }
         } finally { c.close(); }
