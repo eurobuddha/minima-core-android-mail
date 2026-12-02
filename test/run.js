@@ -1651,6 +1651,27 @@ test("R1: while the node does not answer (a send stuck behind its lock), no mark
   } finally { Date.now = realNow; }
 });
 
+test("R2: a late 'pending' answer for a payment already checked off puts it back to queued with its uid (poc3 N3); paid stays paid", async () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (const checked of ["checked-notpaid", "checked-paid", "paid"]) {
+    const chain = FakeNode.chain(), node = FakeNode.node({ chain, seed: SEED_ME }), db = MiniSQL.create();
+    let heldCb = null;
+    const page = host({ node, db, page: true }), svc = host({ node, db });
+    const realCmd = page.MDS.cmd; page.MDS.cmd = (c, cb) => { if (/^send amount:1\.5 /.test(c)) { heldCb = cb; return; } realCmd(c, cb); };
+    await boot(page); await boot(svc);
+    p(page.engine.pay, V.peer.publicId, "0x" + "cf".repeat(32), "1.5", "0x00", "Minima", "", "").catch(() => {});
+    await sleep(60); await done(svc.store.refresh);
+    const m = svc.engine.openPayments(V.peer.publicId)[0];
+    await new Promise((r) => svc.store.setStatus(m.hashref, m.randomid, { ps: checked }, null, r));
+    heldCb({ status: false, pending: true, pendinguid: "0x01AB", error: "pending" });
+    await sleep(40); await done(svc.store.refresh);
+    const row = svc.store.getMessage(m.hashref, m.randomid);
+    if (checked === "paid") { assert.equal(row.ps, "paid"); continue; }
+    assert.equal(row.ps, "queued", checked + " -> queued"); assert.equal(row.puid, "0x01AB");
+    assert.equal(svc.engine.openPayments(V.peer.publicId).length, 1, "it blocks a new payment again");
+  }
+});
+
 // ---------------------------------------------------------------- LAST: nothing leaked through the broadcast channels
 test("across this whole suite, no log / notify / comms line carried content, a name, a key, words or hex", () => {
   const text = said.join("\n");
