@@ -593,12 +593,26 @@ public class MainActivity extends AppCompatActivity {
         ui.post(() -> {
             if (inboxSwipe != null) inboxSwipe.setRefreshing(false);
             updateFreshness();
-            if (newCount > 0) {
-                notifyNew(newCount);
+            int swept = scanner == null ? 0 : scanner.sweptLastRun();
+            if (newCount > 0) notifyNew(newCount);
+            if (newCount > 0 || swept > 0) {
                 if (convHashref != null && stack.size() > 1) reloadConversation(convHashref);   // in-place, dialog-safe
                 else refreshFolderIfVisible();
             }
+            if (sweepRow != null) sweepRow.setText(sweepText());
+            // A sweep is paced one window per pass; keep it stepping on a quiet chain (the desktop's 10 s tick).
+            if (scanner != null && scanner.sweepActive()) ui.postDelayed(this::requestScan, 5000);
         });
+    }
+
+    private TextView sweepRow;   // Settings → History status, live while the screen is open
+
+    /** The sweep's state in the desktop's words. */
+    private String sweepText() {
+        if (scanner == null) return "";
+        if (scanner.sweepActive()) return "Sweeping — block " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.floor());
+        if (scanner.sweepDone()) return "Complete — the node serves no further back";
+        return "Ready";
     }
 
     // ---- freshness ("checked block N · Xm ago") ----
@@ -640,6 +654,11 @@ public class MainActivity extends AppCompatActivity {
         if (crypto == null) { freshText.setText(paired ? "Connecting to your node…" : "Waiting for Minima Core…"); return; }
         long last = scanner == null ? 0 : scanner.lastScanEnd();
         String blk = chainBlock > 0 ? "block " + String.format(java.util.Locale.ENGLISH, "%,d", chainBlock) : "the chain";
+        if (scanner != null && scanner.sweepActive() && scanner.scannedTip() > 0) {
+            freshText.setText("Catching up — block " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.floor())
+                    + " of " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.scannedTip()));
+            return;
+        }
         if (last <= 0) { freshText.setText("Checking " + blk + "…"); return; }
         long m = (System.currentTimeMillis() - last) / 60000;
         String ago = m < 1 ? "just now" : m + " min ago";
@@ -1836,6 +1855,23 @@ public class MainActivity extends AppCompatActivity {
         keyRow.addView(chev());
         keyRow.setOnClickListener(v -> showFolder(Folder.IDENTITY));
         list.addView(keyRow);
+        list.addView(hairline());
+
+        list.addView(settingsGroup("History"));
+        LinearLayout sweepItem = settingsRow("Fetch older mail", "Walk back through the chain for messages that arrived while this app was closed");
+        sweepRow = new TextView(this);
+        sweepRow.setText(sweepText());
+        sweepRow.setTextColor(Design.DIM); sweepRow.setTextSize(12.5f);
+        sweepItem.addView(sweepRow);
+        sweepItem.addView(chev());
+        sweepItem.setOnClickListener(v -> {
+            if (scanner == null) { toast("Still connecting to your node…"); return; }
+            scanner.startSweep();
+            sweepRow.setText(sweepText());
+            toast("Fetching older mail…");
+            requestScan();
+        });
+        list.addView(sweepItem);
         list.addView(hairline());
 
         list.addView(settingsGroup("About"));
