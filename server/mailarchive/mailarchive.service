@@ -1,0 +1,8 @@
+[Unit]
+Description=Minima Mail history archive (read-only) -> /var/www/mailarchive
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /root/mailarchive/mailarchive.py
+TimeoutStartSec=900
+Nice=10

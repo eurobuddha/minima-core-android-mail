@@ -52,6 +52,13 @@ public final class CommsScanner {
     // -1 = unknown): coins below its tree cannot be listed, so the sweep ends there instead of walking to genesis.
     private boolean sweepActive = false, sweepManual = false, sweepDone = false;
     private int sweepChunk = ScanCursor.SWEEP_CHUNK, treeLen = 0;
+    // Below the node's tree the sweep reads the eurobuddha.com archive (MailArchive), one page per pass, newest first.
+    private boolean nodeSweepDone = false;
+    private java.util.List<MailArchive.Page> archivePages;
+    private int archivePos = 0;
+    private String archiveError;
+    private final java.util.concurrent.ExecutorService net = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Set<String> repliedReqs = new HashSet<>();   // dedup payaddr-reply by request id
     private final java.util.Map<String, Long> paReplyCooldown = new java.util.HashMap<>();  // per-peer last reply
     private final java.util.List<Long> autoReplyTimes = new java.util.ArrayList<>();        // global hourly window
@@ -78,7 +85,15 @@ public final class CommsScanner {
     /** "Fetch older mail": walk down as far as the node serves. The next scan takes the first step. */
     public void startSweep() {
         sweepActive = true; sweepManual = true; sweepDone = false; sweepChunk = ScanCursor.SWEEP_CHUNK;
+        nodeSweepDone = false; archivePages = null; archivePos = 0; archiveError = null;
     }
+
+    /** "page i of n" while the archive is being read, else null. */
+    public String archiveProgress() {
+        return sweepActive && archivePages != null ? "page " + Math.min(archivePos + 1, archivePages.size()) + " of " + archivePages.size() : null;
+    }
+    /** Why the last archive read stopped, or null. */
+    public String archiveError() { return archiveError; }
 
     public void scan(final int chainBlock) {
         if (running) return;
@@ -139,22 +154,57 @@ public final class CommsScanner {
             });
             return;
         }
+        if (nodeSweepDone) { archiveStep(); return; }
         int reachLow = treeLen > 0 ? tip - treeLen + 1 : 1;
         final int[] win = cursor.nextSweepWindow(tip, reachLow, sweepChunk);
-        if (win == null) { endSweep(); finish(true); return; }
+        if (win == null) { nodeSweepDone = true; archiveStep(); return; }   // older than the node holds: the archive
         listWindow(tip, win[0], win[1], coins -> {
             sweptThisRun += process(coins, true);         // history is not news: no notification count
             boolean gapsLeft = cursor.commitSweep(win[0]);
             if (!gapsLeft && !sweepManual) sweepActive = false;
             finish(true);
         }, () -> {
-            if (sweepChunk > MIN_WINDOW) sweepChunk = Math.max(MIN_WINDOW, sweepChunk / 2);   // retried smaller next pass
-            else endSweep();                              // even a tiny window is refused: the node serves no further
-            finish(true);
+            if (sweepChunk > MIN_WINDOW) { sweepChunk = Math.max(MIN_WINDOW, sweepChunk / 2); finish(true); }   // smaller next pass
+            else { nodeSweepDone = true; archiveStep(); } // even a tiny window is refused: the node serves no further
         });
     }
 
     private void endSweep() { sweepActive = false; sweepManual = false; sweepDone = true; }
+
+    /**
+     * ONE archive step off the main thread: the index first, then one page not yet read by this identity (newest first).
+     * Pages are content-addressed, so a page read once is never fetched again.
+     */
+    private void archiveStep() {
+        final String doneKey = "arch_done:" + myId;
+        net.execute(() -> {
+            int stored = 0; boolean end = false; String err = null;
+            try {
+                if (archivePages == null) { archivePages = MailArchive.index(); archivePos = 0; }
+                String done = db.getMeta(doneKey, "");
+                MailArchive.Page next = null;
+                while (archivePos < archivePages.size()) {
+                    MailArchive.Page p = archivePages.get(archivePages.size() - 1 - archivePos);
+                    if (!done.contains(p.sha256.substring(0, 16))) { next = p; break; }
+                    archivePos++;
+                }
+                if (next == null) end = true;
+                else {
+                    stored = process(MailArchive.page(next), true);
+                    db.setMeta(doneKey, done.isEmpty() ? next.sha256.substring(0, 16) : done + "," + next.sha256.substring(0, 16));
+                    archivePos++;
+                    end = archivePos >= archivePages.size();
+                }
+            } catch (Exception e) { err = "Couldn't reach " + MailArchive.HOST; end = true; }
+            final int n = stored; final boolean finished = end; final String error = err;
+            main.post(() -> {
+                sweptThisRun += n;
+                archiveError = error;
+                if (finished) endSweep();
+                finish(true);
+            });
+        });
+    }
 
     // ---- one bounded window ----
 

@@ -2,8 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Node-only: no INTERNET permission. All data comes from the local Minima Core node over the
-         broadcast-Intent IPC. Package visibility lets us launch the node app + deliver targeted broadcasts. -->
+    <!-- All live data comes from the local Minima Core node over the broadcast-Intent IPC. Package visibility lets us
+         launch the node app + deliver targeted broadcasts. INTERNET is used for ONE thing: mail history older than the
+         phone node holds, read over HTTPS from eurobuddha.com/mailarchive/ (comms/MailArchive.java enforces that host). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <queries>
         <package android:name="com.eurobuddha.minimacore" />
     </queries>

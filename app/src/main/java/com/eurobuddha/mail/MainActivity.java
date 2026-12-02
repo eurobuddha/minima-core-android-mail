@@ -610,8 +610,11 @@ public class MainActivity extends AppCompatActivity {
     /** The sweep's state in the desktop's words. */
     private String sweepText() {
         if (scanner == null) return "";
+        String page = scanner.archiveProgress();
+        if (page != null) return "Archive — " + page;
         if (scanner.sweepActive()) return "Sweeping — block " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.floor());
-        if (scanner.sweepDone()) return "Complete — the node serves no further back";
+        if (scanner.archiveError() != null) return scanner.archiveError();
+        if (scanner.sweepDone()) return "Complete — all history read";
         return "Ready";
     }
 
@@ -654,6 +657,10 @@ public class MainActivity extends AppCompatActivity {
         if (crypto == null) { freshText.setText(paired ? "Connecting to your node…" : "Waiting for Minima Core…"); return; }
         long last = scanner == null ? 0 : scanner.lastScanEnd();
         String blk = chainBlock > 0 ? "block " + String.format(java.util.Locale.ENGLISH, "%,d", chainBlock) : "the chain";
+        if (scanner != null && scanner.archiveProgress() != null) {
+            freshText.setText("Fetching older mail from " + com.eurobuddha.comms.MailArchive.HOST + " — " + scanner.archiveProgress());
+            return;
+        }
         if (scanner != null && scanner.sweepActive() && scanner.scannedTip() > 0) {
             freshText.setText("Catching up — block " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.floor())
                     + " of " + String.format(java.util.Locale.ENGLISH, "%,d", scanner.scannedTip()));
@@ -1858,7 +1865,7 @@ public class MainActivity extends AppCompatActivity {
         list.addView(hairline());
 
         list.addView(settingsGroup("History"));
-        LinearLayout sweepItem = settingsRow("Fetch older mail", "Walk back through the chain for messages that arrived while this app was closed");
+        LinearLayout sweepItem = settingsRow("Fetch older mail", "Walk back through the chain, then the full mail history kept at " + com.eurobuddha.comms.MailArchive.HOST);
         sweepRow = new TextView(this);
         sweepRow.setText(sweepText());
         sweepRow.setTextColor(Design.DIM); sweepRow.setTextSize(12.5f);

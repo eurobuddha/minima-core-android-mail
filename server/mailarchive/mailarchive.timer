@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the Minima Mail history archive every 10 minutes
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=10min
+AccuracySec=30s
+[Install]
+WantedBy=timers.target
